@@ -58,8 +58,11 @@ void BuildOverlayText(char* out, std::size_t cap, const OverlayCommandRule& rule
 
 bool WantLocalDrawPatches(bool mirrorOwnChatBubble, unsigned int overlayRuleCount, bool stackChatBubbles);
 bool InstallLocalDrawPatches();
+void RollbackLocalDrawHooks();
 bool InstallLocalPlayerChatHook();
+void RollbackLocalPlayerChatHook();
 bool InstallStackHooks();
+void RollbackStackHooks();
 
 void SyncStackRuntime(const RuntimeConfig& config);
 

@@ -6,7 +6,6 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <limits>
 
 #include "chat_bubble.h"
 #include "external/MinHook/include/MinHook.h"
@@ -24,6 +23,8 @@ constexpr D3DCOLOR kFallbackLabelColor = 0xFFFFFFFFu;
 constexpr char kConfigSection[] = "Settings";
 constexpr char kConfigKeyCommand[] = "Command";
 constexpr char kConfigKeyEnabled[] = "EnabledByDefault";
+constexpr char kConfigKeyDrawHealthBar[] = "DrawHealthBar";
+constexpr char kConfigKeyDrawArmorBar[] = "DrawArmorBar";
 constexpr char kConfigKeyMirrorOwnChatBubble[] = "MirrorOwnChatBubble";
 constexpr char kConfigKeyChatBubbleLifeMs[] = "ChatBubbleLifeMs";
 constexpr char kConfigKeyOwnChatBubbleColor[] = "OwnChatBubbleColor";
@@ -74,14 +75,14 @@ struct GameCamera {
 constexpr std::array<SampVersionInfo, 8> kSupportedVersions{{
     // chatBubbleDrawOffset — RVA CChatBubble::Draw (канон SAMP-API / rizin); chatBubbleLocalSkipJeRva — начало near-je
     // «пропуск слота», если флаг видимости бабла нулевой (в т.ч. локальный игрок); патч: 6×NOP поверх 0F 84 …
-    {0x31DF13, SampVersion::R1,    "R1",    0x0021A0F8, 0x0021A0B0, 0x00070D40, 0x0006FC30, 0x00065C60, 0x000686A0, 0x000686B0, 0x000686C0, 0x00068FD0, 0x00068670, 0x000689C0, 0x00001160, 0x00001A30, 0x00013CE0, 0x00003D90, 0x000A65A0, 0x000A6610, 0x000A6650, 0x000A8D70, 0x00000004, 0x00000000, 0x000057F0, 0x0021A0DC, 0x00063250, 0x00063310, 0x000633DA, 0x000633B7, 0x000633BF, 0x000633F4, 0x00063495, 0x00000000, 0x00000000, kChatBubblePoolTrampEcxJe8, 0x000D795C, 257},
-    {0x3195DD, SampVersion::R2,    "R2",    0x0021A100, 0x0021A0B8, 0x00070DE0, 0x0006FCD0, 0x00065D30, 0x00068770, 0x00068780, 0x00068790, 0x000690A0, 0x00068740, 0x00068A90, 0x00001170, 0x00001A40, 0x00013DA0, 0x00003DA0, 0x000A6770, 0x000A67E0, 0x000A6820, 0x000A8F40, 0x00000000, 0x00000000, 0x000058C0, 0x0021A0E4, 0x00063320, 0x000633E0, 0x000634AA, 0x00063481, 0x0006348C, 0x000634C3, 0x00063564, 0x00000000, 0x00000000, kChatBubblePoolTrampEcxLeaJe11, 0x000D796C, 257},
-    {0x0CC490, SampVersion::R3,    "R3",    0x0026E8DC, 0x0026E890, 0x00074C30, 0x00073B20, 0x00069190, 0x0006C610, 0x0006C620, 0x0006C630, 0x0006CF40, 0x0006C5E0, 0x0006C930, 0x00001160, 0x00001A30, 0x00016F00, 0x00003DA0, 0x000AB430, 0x000AB480, 0x000AB4C0, 0x000ADC00, 0x00002F1C, 0x00000000, 0x00005820, 0x0026E8C0, 0x000666A0, 0x00066760, 0x0006682C, 0x00066805, 0x0006680D, 0x00066846, 0x000668E7, 0x00000000, 0x00000000, kChatBubblePoolTrampEdxJe8, 0x000E9C3C, 257},
-    {0x0CC4D0, SampVersion::R3_1,  "R3-1",  0x0026E8DC, 0x0026E890, 0x00074C30, 0x00073B20, 0x00069190, 0x0006C610, 0x0006C620, 0x0006C630, 0x0006CF40, 0x0006C5E0, 0x0006C930, 0x00001160, 0x00001A30, 0x00016F00, 0x00003DA0, 0x000AB450, 0x000AB4C0, 0x000AB500, 0x000ADBF0, 0x00002F1C, 0x00000000, 0x00005820, 0x0026E8C0, 0x000666A0, 0x00066760, 0x0006682C, 0x00066805, 0x0006680D, 0x00066846, 0x000668E7, 0x00000000, 0x00000000, kChatBubblePoolTrampEdxJe8, 0x000E9C3C, 257},
-    {0x0CBCB0, SampVersion::R4,    "R4",    0x0026EA0C, 0x0026E9C0, 0x00075360, 0x00074240, 0x000698C0, 0x0006CD40, 0x0006CD50, 0x0006CD60, 0x0006D670, 0x0006CD10, 0x0006D060, 0x00001170, 0x00001A40, 0x00017570, 0x00003F10, 0x000ABCF0, 0x000ABD60, 0x000ABDA0, 0x000AE490, 0x0000000C, 0x00000104, 0x00005918, 0x0026E9F0, 0x00066DD0, 0x00066E90, 0x00066F60, 0x00066F31, 0x00066F3C, 0x00066F7C, 0x0006701D, 0x00000000, 0x00000000, kChatBubblePoolTrampEcxLeaJe11, 0x000E9C94, 257},
-    {0x0CBCD0, SampVersion::R4_2,  "R4-2",  0x0026EA0C, 0x0026E9C0, 0x00075390, 0x00074270, 0x00069900, 0x0006CD80, 0x0006CD90, 0x0006CDA0, 0x0006D6B0, 0x0006CD50, 0x0006D0A0, 0x00001170, 0x00001A40, 0x000175C0, 0x00003F20, 0x000ABD20, 0x000ABD90, 0x000ABDD0, 0x000AE4C0, 0x00000004, 0x00000104, 0x00005A10, 0x0026E9F0, 0x00066E10, 0x00066ED0, 0x00066FA0, 0x00066F6E, 0x00066F79, 0x00066FBC, 0x0006705D, 0x00000000, 0x00000000, kChatBubblePoolTrampEcxLeaJe11, 0x000E9C94, 257},
-    {0x0CBC90, SampVersion::R5_1,  "R5-1",  0x0026EB94, 0x0026EB48, 0x00075330, 0x00074210, 0x00069900, 0x0006CD80, 0x0006CD90, 0x0006CDA0, 0x0006D6B0, 0x0006CD50, 0x0006D0A0, 0x00001170, 0x00001A40, 0x000175C0, 0x00003F20, 0x000ABCE0, 0x000ABD50, 0x000ABD90, 0x000AE480, 0x00000004, 0x00000104, 0x00005A10, 0x0026EB78, 0x00066E10, 0x00066ED0, 0x00066FA0, 0x00066F6E, 0x00066F79, 0x00066FBC, 0x0006705D, 0x00000000, 0x00000000, kChatBubblePoolTrampEcxLeaJe11, 0x000E9C94, 257},
-    {0x0FDB60, SampVersion::DL_R1, "DL-R1", 0x002ACA24, 0x002AC9D8, 0x00074DC0, 0x00073CB0, 0x00069340, 0x0006C7C0, 0x0006C7D0, 0x0006C7E0, 0x0006D0F0, 0x0006C790, 0x0006CAE0, 0x00001170, 0x00001A80, 0x000170D0, 0x00003E20, 0x000AB900, 0x000AB970, 0x000AB9B0, 0x000AE080, 0x00000000, 0x00000000, 0x00005860, 0x002ACA08, 0x00066890, 0x00066950, 0x00066A1A, 0x000669F1, 0x000669FC, 0x00066A33, 0x00066AD4, 0x00066A03, 0x00066A0A, kChatBubblePoolTrampEcxLeaJe11, 0x0011BCCC, 257},
+    {0x31DF13, SampVersion::R1,    "R1",    0x0021A0F8, 0x0021A0B0, 0x00070D40, 0x0006FC30, 0x00065C60, 0x000686A0, 0x000686B0, 0x000686C0, 0x00068FD0, 0x00068670, 0x000689C0, 0x00068D67, 0x00068D6D, 0x00068DB6, 0x00001160, 0x00001A30, 0x00013CE0, 0x00003D90, 0x000A65A0, 0x000A6610, 0x000A6650, 0x000A8D70, 0x00000004, 0x00000000, 0x000057F0, 0x0021A0DC, 0x00063250, 0x00063310, 0x000633DA, 0x000633B7, 0x000633BF, 0x000633F4, 0x00063495, 0x00000000, 0x00000000, kChatBubblePoolTrampEcxJe8, 0x000D795C, 257},
+    {0x3195DD, SampVersion::R2,    "R2",    0x0021A100, 0x0021A0B8, 0x00070DE0, 0x0006FCD0, 0x00065D30, 0x00068770, 0x00068780, 0x00068790, 0x000690A0, 0x00068740, 0x00068A90, 0x00068E37, 0x00068E3D, 0x00068E86, 0x00001170, 0x00001A40, 0x00013DA0, 0x00003DA0, 0x000A6770, 0x000A67E0, 0x000A6820, 0x000A8F40, 0x00000000, 0x00000000, 0x000058C0, 0x0021A0E4, 0x00063320, 0x000633E0, 0x000634AA, 0x00063481, 0x0006348C, 0x000634C3, 0x00063564, 0x00000000, 0x00000000, kChatBubblePoolTrampEcxLeaJe11, 0x000D796C, 257},
+    {0x0CC490, SampVersion::R3,    "R3",    0x0026E8DC, 0x0026E890, 0x00074C30, 0x00073B20, 0x00069190, 0x0006C610, 0x0006C620, 0x0006C630, 0x0006CF40, 0x0006C5E0, 0x0006C930, 0x0006CCD7, 0x0006CCDD, 0x0006CD26, 0x00001160, 0x00001A30, 0x00016F00, 0x00003DA0, 0x000AB430, 0x000AB480, 0x000AB4C0, 0x000ADC00, 0x00002F1C, 0x00000000, 0x00005820, 0x0026E8C0, 0x000666A0, 0x00066760, 0x0006682C, 0x00066805, 0x0006680D, 0x00066846, 0x000668E7, 0x00000000, 0x00000000, kChatBubblePoolTrampEdxJe8, 0x000E9C3C, 257},
+    {0x0CC4D0, SampVersion::R3_1,  "R3-1",  0x0026E8DC, 0x0026E890, 0x00074C30, 0x00073B20, 0x00069190, 0x0006C610, 0x0006C620, 0x0006C630, 0x0006CF40, 0x0006C5E0, 0x0006C930, 0x0006CCD7, 0x0006CCDD, 0x0006CD26, 0x00001160, 0x00001A30, 0x00016F00, 0x00003DA0, 0x000AB450, 0x000AB4C0, 0x000AB500, 0x000ADBF0, 0x00002F1C, 0x00000000, 0x00005820, 0x0026E8C0, 0x000666A0, 0x00066760, 0x0006682C, 0x00066805, 0x0006680D, 0x00066846, 0x000668E7, 0x00000000, 0x00000000, kChatBubblePoolTrampEdxJe8, 0x000E9C3C, 257},
+    {0x0CBCB0, SampVersion::R4,    "R4",    0x0026EA0C, 0x0026E9C0, 0x00075360, 0x00074240, 0x000698C0, 0x0006CD40, 0x0006CD50, 0x0006CD60, 0x0006D670, 0x0006CD10, 0x0006D060, 0x0006D407, 0x0006D40D, 0x0006D456, 0x00001170, 0x00001A40, 0x00017570, 0x00003F10, 0x000ABCF0, 0x000ABD60, 0x000ABDA0, 0x000AE490, 0x0000000C, 0x00000104, 0x00005918, 0x0026E9F0, 0x00066DD0, 0x00066E90, 0x00066F60, 0x00066F31, 0x00066F3C, 0x00066F7C, 0x0006701D, 0x00000000, 0x00000000, kChatBubblePoolTrampEcxLeaJe11, 0x000E9C94, 257},
+    {0x0CBCD0, SampVersion::R4_2,  "R4-2",  0x0026EA0C, 0x0026E9C0, 0x00075390, 0x00074270, 0x00069900, 0x0006CD80, 0x0006CD90, 0x0006CDA0, 0x0006D6B0, 0x0006CD50, 0x0006D0A0, 0x0006D447, 0x0006D44D, 0x0006D496, 0x00001170, 0x00001A40, 0x000175C0, 0x00003F20, 0x000ABD20, 0x000ABD90, 0x000ABDD0, 0x000AE4C0, 0x00000004, 0x00000104, 0x00005A10, 0x0026E9F0, 0x00066E10, 0x00066ED0, 0x00066FA0, 0x00066F6E, 0x00066F79, 0x00066FBC, 0x0006705D, 0x00000000, 0x00000000, kChatBubblePoolTrampEcxLeaJe11, 0x000E9C94, 257},
+    {0x0CBC90, SampVersion::R5_1,  "R5-1",  0x0026EB94, 0x0026EB48, 0x00075330, 0x00074210, 0x00069900, 0x0006CD80, 0x0006CD90, 0x0006CDA0, 0x0006D6B0, 0x0006CD50, 0x0006D0A0, 0x0006D447, 0x0006D44D, 0x0006D496, 0x00001170, 0x00001A40, 0x000175C0, 0x00003F20, 0x000ABCE0, 0x000ABD50, 0x000ABD90, 0x000AE480, 0x00000004, 0x00000104, 0x00005A10, 0x0026EB78, 0x00066E10, 0x00066ED0, 0x00066FA0, 0x00066F6E, 0x00066F79, 0x00066FBC, 0x0006705D, 0x00000000, 0x00000000, kChatBubblePoolTrampEcxLeaJe11, 0x000E9C94, 257},
+    {0x0FDB60, SampVersion::DL_R1, "DL-R1", 0x002ACA24, 0x002AC9D8, 0x00074DC0, 0x00073CB0, 0x00069340, 0x0006C7C0, 0x0006C7D0, 0x0006C7E0, 0x0006D0F0, 0x0006C790, 0x0006CAE0, 0x0006CE87, 0x0006CE8D, 0x0006CED6, 0x00001170, 0x00001A80, 0x000170D0, 0x00003E20, 0x000AB900, 0x000AB970, 0x000AB9B0, 0x000AE080, 0x00000000, 0x00000000, 0x00005860, 0x002ACA08, 0x00066890, 0x00066950, 0x00066A1A, 0x000669F1, 0x000669FC, 0x00066A33, 0x00066AD4, 0x00066A03, 0x00066A0A, kChatBubblePoolTrampEcxLeaJe11, 0x0011BCCC, 257},
 }};
 
 /** Циклы тегов — `CPlayerTags::__thiscall` (`this` в `ECX`). Хук — `__fastcall(void*,void*)`: тот же `ECX`, второй аргумент в `EDX` не используется (совместимо с точкой входа). */
@@ -96,6 +97,8 @@ struct PluginState {
     RenderLoopFn originalLabelLoop = nullptr;
     RenderLoopFn originalHealthLoop = nullptr;
     bool renderEnabled = true;
+    bool drawHealthBar = true;
+    bool drawArmorBar = true;
     bool mirrorOwnChatBubble = false;
     int chatBubbleLifeMs = chat_bubble::kDefaultLifeMs;
     D3DCOLOR ownChatBubbleColor = kFallbackLabelColor;
@@ -112,6 +115,22 @@ struct PluginState {
 PluginState g_state;
 SendCommandFn g_originalSendCommand = nullptr;
 static char g_tagOnPlayerIniPath[MAX_PATH] = {};
+volatile std::uint8_t g_skipLocalHealthBarHp = 0;
+void* g_originalHealthBarHpGate = nullptr;
+void* g_healthBarHpGateSkip = nullptr;
+void* g_healthBarHpGateTarget = nullptr;
+
+extern "C" __declspec(naked) void HealthBarHpGateTrampoline() {
+    __asm {
+        cmp byte ptr [g_skipLocalHealthBarHp], 0
+        jne skipHp
+
+        jmp dword ptr [g_originalHealthBarHpGate]
+
+    skipHp:
+        jmp dword ptr [g_healthBarHpGateSkip]
+    }
+}
 
 bool StrEqualNoCase(const char* a, const char* b) {
     while (*a && *b) {
@@ -159,81 +178,86 @@ const char* RestAfterFirstToken(const char* line) {
     return SkipSpaces(p);
 }
 
-template <typename T>
-bool WriteBytes(void* address, const T* data, std::size_t size) {
-    DWORD oldProtect = 0;
-    if (!VirtualProtect(address, size, PAGE_EXECUTE_READWRITE, &oldProtect)) {
+bool PrepareHealthBarHpGate() {
+    if (g_state.drawHealthBar || !g_state.drawArmorBar) {
+        return true;
+    }
+    if (g_state.version == nullptr || g_state.sampBase == 0) {
         return false;
     }
 
-    std::memcpy(address, data, size);
-    FlushInstructionCache(GetCurrentProcess(), address, size);
+    static constexpr std::uint8_t kExpectedPatch[] = {0x8B, 0x06, 0x8B, 0x10, 0x6A, 0x44};
+    static constexpr std::uint8_t kExpectedResume[] = {0x50, 0xFF, 0x92, 0x64, 0x01, 0x00, 0x00};
+    static constexpr std::uint8_t kExpectedSkip[] = {0xD9, 0x84, 0x24, 0x84, 0x00, 0x00, 0x00};
 
-    DWORD restoredProtect = 0;
-    VirtualProtect(address, size, oldProtect, &restoredProtect);
+    auto* const patchAt = reinterpret_cast<std::uint8_t*>(
+        g_state.sampBase + g_state.version->healthBarHpGatePatchRva);
+    auto* const resumeAt = reinterpret_cast<std::uint8_t*>(
+        g_state.sampBase + g_state.version->healthBarHpGateResumeRva);
+    auto* const skipAt = reinterpret_cast<std::uint8_t*>(
+        g_state.sampBase + g_state.version->healthBarHpGateSkipRva);
+    if (std::memcmp(patchAt, kExpectedPatch, sizeof(kExpectedPatch)) != 0
+        || std::memcmp(resumeAt, kExpectedResume, sizeof(kExpectedResume)) != 0
+        || std::memcmp(skipAt, kExpectedSkip, sizeof(kExpectedSkip)) != 0) {
+        return false;
+    }
+
+    g_healthBarHpGateSkip = skipAt;
+    g_healthBarHpGateTarget = patchAt;
+    if (MH_CreateHook(
+            patchAt,
+            reinterpret_cast<void*>(&HealthBarHpGateTrampoline),
+            &g_originalHealthBarHpGate)
+        != MH_OK) {
+        g_healthBarHpGateSkip = nullptr;
+        g_healthBarHpGateTarget = nullptr;
+        return false;
+    }
+    if (MH_QueueEnableHook(patchAt) != MH_OK) {
+        MH_RemoveHook(patchAt);
+        g_originalHealthBarHpGate = nullptr;
+        g_healthBarHpGateSkip = nullptr;
+        g_healthBarHpGateTarget = nullptr;
+        return false;
+    }
     return true;
 }
 
-bool BuildJumpPatch(std::uint8_t* buffer, std::size_t size, const void* source, const void* destination) {
-    if (size < 5) {
-        return false;
+void RollbackHealthBarHpGate() {
+    if (g_healthBarHpGateTarget == nullptr) {
+        g_originalHealthBarHpGate = nullptr;
+        g_healthBarHpGateSkip = nullptr;
+        return;
     }
 
-    std::memset(buffer, 0x90, size);
-    buffer[0] = 0xE9;
-
-    const auto sourceAddress = reinterpret_cast<std::uintptr_t>(source);
-    const auto destinationAddress = reinterpret_cast<std::uintptr_t>(destination);
-    const auto delta = static_cast<long long>(destinationAddress)
-        - static_cast<long long>(sourceAddress + 5);
-
-    if (delta < std::numeric_limits<std::int32_t>::min()
-        || delta > std::numeric_limits<std::int32_t>::max()) {
-        return false;
+    const MH_STATUS status = MH_RemoveHook(g_healthBarHpGateTarget);
+    if (status == MH_OK || status == MH_ERROR_NOT_CREATED) {
+        g_originalHealthBarHpGate = nullptr;
+        g_healthBarHpGateSkip = nullptr;
+        g_healthBarHpGateTarget = nullptr;
     }
-
-    const auto relative = static_cast<std::int32_t>(delta);
-    std::memcpy(buffer + 1, &relative, sizeof(relative));
-    return true;
 }
 
-bool InstallDetour(void* target, const void* hook, RenderLoopFn& original) {
+bool PrepareDetour(
+    void* target,
+    const void* hook,
+    RenderLoopFn& original,
+    std::uint8_t stackAllocationBytes) {
     auto* targetBytes = static_cast<std::uint8_t*>(target);
-    auto* trampoline = static_cast<std::uint8_t*>(VirtualAlloc(
-        nullptr,
-        kHookPatchSize + 5,
-        MEM_COMMIT | MEM_RESERVE,
-        PAGE_EXECUTE_READWRITE));
-    if (trampoline == nullptr) {
+    const std::uint8_t expectedPrologue[kHookPatchSize] = {
+        0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF8, 0x83, 0xEC, stackAllocationBytes};
+    if (std::memcmp(targetBytes, expectedPrologue, sizeof(expectedPrologue)) != 0) {
         return false;
     }
 
-    std::memcpy(trampoline, targetBytes, kHookPatchSize);
-
-    std::uint8_t trampolineJump[5] = {};
-    if (!BuildJumpPatch(
-            trampolineJump,
-            sizeof(trampolineJump),
-            trampoline + kHookPatchSize,
-            targetBytes + kHookPatchSize)) {
-        VirtualFree(trampoline, 0, MEM_RELEASE);
+    if (MH_CreateHook(target, const_cast<void*>(hook), reinterpret_cast<void**>(&original)) != MH_OK) {
         return false;
     }
-
-    std::memcpy(trampoline + kHookPatchSize, trampolineJump, sizeof(trampolineJump));
-
-    std::uint8_t patch[kHookPatchSize] = {};
-    if (!BuildJumpPatch(patch, sizeof(patch), targetBytes, hook)) {
-        VirtualFree(trampoline, 0, MEM_RELEASE);
+    if (MH_QueueEnableHook(target) != MH_OK) {
+        MH_RemoveHook(target);
+        original = nullptr;
         return false;
     }
-
-    if (!WriteBytes(targetBytes, patch, sizeof(patch))) {
-        VirtualFree(trampoline, 0, MEM_RELEASE);
-        return false;
-    }
-
-    original = reinterpret_cast<RenderLoopFn>(trampoline);
     return true;
 }
 
@@ -315,15 +339,30 @@ struct LocalDrawContext {
     float distanceToCamera = 0.0f;
 };
 
-bool BuildLocalDrawContext(LocalDrawContext& context) {
+enum LocalDrawFields : unsigned int {
+    kLocalDrawNone = 0,
+    kLocalDrawPlayerTags = 1u << 0u,
+    kLocalDrawName = 1u << 1u,
+    kLocalDrawColor = 1u << 2u,
+    kLocalDrawArmour = 1u << 3u,
+};
+
+bool BuildLocalDrawContext(LocalDrawContext& context, unsigned int fields) {
     if (g_state.version == nullptr) {
         return false;
     }
 
     void* const netGame = ReadGlobalObject<void>(g_state.version->refNetGameOffset);
-    void* const playerTags = ReadGlobalObject<void>(g_state.version->refPlayerTagsOffset);
-    if (netGame == nullptr || playerTags == nullptr) {
+    if (netGame == nullptr) {
         return false;
+    }
+
+    void* playerTags = nullptr;
+    if ((fields & kLocalDrawPlayerTags) != 0) {
+        playerTags = ReadGlobalObject<void>(g_state.version->refPlayerTagsOffset);
+        if (playerTags == nullptr) {
+            return false;
+        }
     }
 
     void* const playerPool = CallThis<void*>(netGame, g_state.version->getPlayerPoolOffset);
@@ -338,10 +377,13 @@ bool BuildLocalDrawContext(LocalDrawContext& context) {
 
     const std::uint16_t localId = GetLocalPlayerId(playerPool);
 
-    const char* const localName =
-        CallThis<const char*>(playerPool, g_state.version->getNameByIdOffset, static_cast<unsigned int>(localId));
-    if (localName == nullptr || localName[0] == '\0') {
-        return false;
+    const char* localName = nullptr;
+    if ((fields & kLocalDrawName) != 0) {
+        localName = CallThis<const char*>(
+            playerPool, g_state.version->getNameByIdOffset, static_cast<unsigned int>(localId));
+        if (localName == nullptr || localName[0] == '\0') {
+            return false;
+        }
     }
 
     void* const ped = *reinterpret_cast<void**>(
@@ -362,9 +404,12 @@ bool BuildLocalDrawContext(LocalDrawContext& context) {
     CVector headPosition{};
     CallThis<void>(ped, g_state.version->pedGetBonePositionOffset, kHeadBoneId, &headPosition);
 
-    D3DCOLOR color = CallThis<D3DCOLOR>(localPlayer, g_state.version->getLocalPlayerColorArgbOffset);
-    if (color == 0) {
-        color = kFallbackLabelColor;
+    D3DCOLOR color = kFallbackLabelColor;
+    if ((fields & kLocalDrawColor) != 0) {
+        color = CallThis<D3DCOLOR>(localPlayer, g_state.version->getLocalPlayerColorArgbOffset);
+        if (color == 0) {
+            color = kFallbackLabelColor;
+        }
     }
 
     context.playerTags = playerTags;
@@ -375,9 +420,11 @@ bool BuildLocalDrawContext(LocalDrawContext& context) {
     context.id = localId;
     context.color = color;
     context.health = health;
-    context.armour = CallThis<float>(ped, g_state.version->pedGetArmourOffset);
-    if (context.armour < 0.0f) {
-        context.armour = 0.0f;
+    if ((fields & kLocalDrawArmour) != 0) {
+        context.armour = CallThis<float>(ped, g_state.version->pedGetArmourOffset);
+        if (context.armour < 0.0f) {
+            context.armour = 0.0f;
+        }
     }
     context.distanceToCamera = CalculateDistance(headPosition, GetCameraPosition());
     if (!std::isfinite(context.distanceToCamera)) {
@@ -397,7 +444,7 @@ chat_bubble::LocalPlayerContext ToChatBubbleContext(const LocalDrawContext& cont
 
 bool BuildLocalChatBubbleContext(chat_bubble::LocalPlayerContext& context) {
     LocalDrawContext drawContext{};
-    if (!BuildLocalDrawContext(drawContext)) {
+    if (!BuildLocalDrawContext(drawContext, kLocalDrawNone)) {
         return false;
     }
     context = ToChatBubbleContext(drawContext);
@@ -422,7 +469,7 @@ void __fastcall SendCommandDetour(void* thisPtr, void* /*edx*/, const char* text
 
             const char* rest = RestAfterFirstToken(text);
             LocalDrawContext bubbleCtx{};
-            const bool ctxOk = BuildLocalDrawContext(bubbleCtx);
+            const bool ctxOk = BuildLocalDrawContext(bubbleCtx, kLocalDrawNone);
 
             // Сначала штатный `SendCommand`, иначе SA:MP снова кладёт бабл (напр. /me с цветом по умолчанию)
             // в тот же слот и перезаписывает наш `Add` с `ColorN`.
@@ -454,7 +501,8 @@ void __fastcall SendCommandDetour(void* thisPtr, void* /*edx*/, const char* text
 
 void DrawLocalLabel() {
     LocalDrawContext context{};
-    if (!BuildLocalDrawContext(context)) {
+    if (!BuildLocalDrawContext(
+            context, kLocalDrawPlayerTags | kLocalDrawName | kLocalDrawColor)) {
         return;
     }
 
@@ -475,19 +523,28 @@ void DrawLocalLabel() {
 }
 
 void DrawLocalHealthBar() {
+    if (!g_state.drawHealthBar && !g_state.drawArmorBar) {
+        return;
+    }
+
     LocalDrawContext context{};
-    if (!BuildLocalDrawContext(context)) {
+    const unsigned int fields = g_state.drawArmorBar
+        ? kLocalDrawPlayerTags | kLocalDrawArmour
+        : kLocalDrawPlayerTags;
+    if (!BuildLocalDrawContext(context, fields)) {
         return;
     }
 
     CallThis<void>(context.playerTags, g_state.version->beginHealthBarOffset);
+    g_skipLocalHealthBarHp = g_state.drawHealthBar ? 0u : 1u;
     CallThis<void>(
         context.playerTags,
         g_state.version->drawHealthBarOffset,
         &context.headPosition,
         context.health,
-        context.armour,
+        g_state.drawArmorBar ? context.armour : 0.0f,
         context.distanceToCamera);
+    g_skipLocalHealthBarHp = 0;
     CallThis<void>(context.playerTags, g_state.version->endHealthBarOffset);
 }
 
@@ -529,42 +586,104 @@ bool InstallHooks() {
     bubbleConfig.stackMarginPx = g_state.stackedChatBubbleMarginPx;
     chat_bubble::Configure(bubbleConfig);
 
+    void* const labelTarget =
+        reinterpret_cast<void*>(g_state.sampBase + g_state.version->labelLoopOffset);
+    void* const healthTarget =
+        reinterpret_cast<void*>(g_state.sampBase + g_state.version->healthLoopOffset);
+    void* const sendCommandTarget =
+        reinterpret_cast<void*>(g_state.sampBase + g_state.version->sendCommandOffset);
+    bool labelPrepared = false;
+    bool healthPrepared = false;
+    bool sendCommandPrepared = false;
+
+    const auto rollback = [&](bool disableCommittedHooks) {
+        if (disableCommittedHooks) {
+            MH_QueueDisableHook(MH_ALL_HOOKS);
+            MH_ApplyQueued();
+        }
+        chat_bubble::RollbackStackHooks();
+        chat_bubble::RollbackLocalPlayerChatHook();
+        if (sendCommandPrepared) {
+            const MH_STATUS status = MH_RemoveHook(sendCommandTarget);
+            if (status == MH_OK || status == MH_ERROR_NOT_CREATED) {
+                g_originalSendCommand = nullptr;
+            }
+        }
+        if (healthPrepared) {
+            const MH_STATUS status = MH_RemoveHook(healthTarget);
+            if (status == MH_OK || status == MH_ERROR_NOT_CREATED) {
+                g_state.originalHealthLoop = nullptr;
+            }
+        }
+        if (labelPrepared) {
+            const MH_STATUS status = MH_RemoveHook(labelTarget);
+            if (status == MH_OK || status == MH_ERROR_NOT_CREATED) {
+                g_state.originalLabelLoop = nullptr;
+            }
+        }
+        chat_bubble::RollbackLocalDrawHooks();
+        RollbackHealthBarHpGate();
+    };
+
+    if (!PrepareHealthBarHpGate()) {
+        rollback(false);
+        return false;
+    }
+
     if (chat_bubble::WantLocalDrawPatches(
             g_state.mirrorOwnChatBubble, g_state.overlayRuleCount, g_state.stackChatBubbles)) {
         if (!chat_bubble::InstallLocalDrawPatches()) {
+            rollback(false);
             return false;
         }
     }
 
-    if (!InstallDetour(
-            reinterpret_cast<void*>(g_state.sampBase + g_state.version->labelLoopOffset),
+    if (!PrepareDetour(
+            labelTarget,
             reinterpret_cast<const void*>(&HookLabelLoop),
-            g_state.originalLabelLoop)) {
+            g_state.originalLabelLoop,
+            0x08)) {
+        rollback(false);
         return false;
     }
+    labelPrepared = true;
 
-    if (!InstallDetour(
-            reinterpret_cast<void*>(g_state.sampBase + g_state.version->healthLoopOffset),
-            reinterpret_cast<const void*>(&HookHealthLoop),
-            g_state.originalHealthLoop)) {
-        return false;
+    if (g_state.drawHealthBar || g_state.drawArmorBar) {
+        if (!PrepareDetour(
+                healthTarget,
+                reinterpret_cast<const void*>(&HookHealthLoop),
+                g_state.originalHealthLoop,
+                0x10)) {
+            rollback(false);
+            return false;
+        }
+        healthPrepared = true;
     }
 
-    void* sendCommandTarget = reinterpret_cast<void*>(g_state.sampBase + g_state.version->sendCommandOffset);
     const MH_STATUS sc0 = MH_CreateHook(sendCommandTarget, reinterpret_cast<void*>(&SendCommandDetour),
         reinterpret_cast<void**>(&g_originalSendCommand));
     if (sc0 != MH_OK) {
+        rollback(false);
         return false;
     }
-    if (MH_EnableHook(sendCommandTarget) != MH_OK) {
+    sendCommandPrepared = true;
+    if (MH_QueueEnableHook(sendCommandTarget) != MH_OK) {
+        rollback(false);
         return false;
     }
 
     if (!chat_bubble::InstallLocalPlayerChatHook()) {
+        rollback(false);
         return false;
     }
 
     if (!chat_bubble::InstallStackHooks()) {
+        rollback(false);
+        return false;
+    }
+
+    if (MH_ApplyQueued() != MH_OK) {
+        rollback(true);
         return false;
     }
 
@@ -641,17 +760,30 @@ void LoadOverlayCommands(const char* iniPath) {
     }
 }
 
-void BuildDirFromPath(char* dirOut, const char* filePath) {
-    std::memcpy(dirOut, filePath, MAX_PATH);
-    char* lastSlash = nullptr;
-    for (char* p = dirOut; *p; ++p) {
-        if (*p == '\\' || *p == '/') lastSlash = p;
+bool BuildTagOnPlayerIniPath(const char* modulePath, char* iniPath, std::size_t capacity) {
+    if (modulePath == nullptr || iniPath == nullptr || capacity == 0) {
+        return false;
     }
-    if (lastSlash) {
-        *(lastSlash + 1) = '\0';
-    } else {
-        dirOut[0] = '\0';
+
+    const char* lastSlash = nullptr;
+    for (const char* p = modulePath; *p != '\0'; ++p) {
+        if (*p == '\\' || *p == '/') {
+            lastSlash = p;
+        }
     }
+    if (lastSlash == nullptr) {
+        return false;
+    }
+
+    constexpr char kIniFileName[] = "tagOnPlayer.ini";
+    const std::size_t directoryLength = static_cast<std::size_t>(lastSlash - modulePath) + 1u;
+    if (directoryLength + sizeof(kIniFileName) > capacity) {
+        return false;
+    }
+
+    std::memcpy(iniPath, modulePath, directoryLength);
+    std::memcpy(iniPath + directoryLength, kIniFileName, sizeof(kIniFileName));
+    return true;
 }
 
 bool TagOnPlayerIniFileExists(const char* iniPath) {
@@ -663,14 +795,16 @@ bool TagOnPlayerIniFileExists(const char* iniPath) {
 }
 
 /** Первый запуск: нет **`tagOnPlayer.ini`** — создаём файл с дефолтным содержимым (как эталонный `tagOnPlayer.ini`: CRLF). */
-void WriteDefaultTagOnPlayerIniIfAbsent(const char* iniPath) {
+bool WriteDefaultTagOnPlayerIniIfAbsent(const char* iniPath) {
     if (TagOnPlayerIniFileExists(iniPath)) {
-        return;
+        return true;
     }
     static const char kBody[] =
         "[Settings]\r\n"
         "Command=/tagon\r\n"
         "EnabledByDefault=1\r\n"
+        "DrawHealthBar=1\r\n"
+        "DrawArmorBar=1\r\n"
         "MirrorOwnChatBubble=1\r\n"
         "ChatBubbleLifeMs=6000\r\n"
         "; OwnChatBubbleColor: mirror bubble for outgoing chat without leading / — same formats as ColorN "
@@ -714,12 +848,17 @@ void WriteDefaultTagOnPlayerIniIfAbsent(const char* iniPath) {
         FILE_ATTRIBUTE_NORMAL,
         nullptr);
     if (h == INVALID_HANDLE_VALUE) {
-        return;
+        return GetLastError() == ERROR_FILE_EXISTS && TagOnPlayerIniFileExists(iniPath);
     }
     const DWORD n = static_cast<DWORD>(sizeof(kBody) - 1u);
     DWORD written = 0;
-    WriteFile(h, kBody, n, &written, nullptr);
+    const BOOL writeSucceeded = WriteFile(h, kBody, n, &written, nullptr);
     CloseHandle(h);
+    if (!(writeSucceeded && written == n)) {
+        DeleteFileA(iniPath);
+        return false;
+    }
+    return true;
 }
 
 void LoadOverlayBubbleLinePxFromIni(const char* iniPath, int defaultPx) {
@@ -743,13 +882,14 @@ void RefreshOverlayBubbleLinePxAfterVersionDetect() {
         g_tagOnPlayerIniPath, static_cast<int>(g_state.version->sampBubbleDrawTextLinePx));
 }
 
-void LoadConfig() {
+bool LoadConfig() {
     g_tagOnPlayerIniPath[0] = '\0';
     char modulePath[MAX_PATH] = {};
     bool found = false;
 
-    if (GetModuleFileNameA(g_state.pluginModule, modulePath, MAX_PATH) != 0) {
-        found = true;
+    if (g_state.pluginModule != nullptr) {
+        const DWORD pathLength = GetModuleFileNameA(g_state.pluginModule, modulePath, MAX_PATH);
+        found = pathLength > 0 && pathLength < MAX_PATH;
     }
 
     if (!found) {
@@ -758,26 +898,26 @@ void LoadConfig() {
                 GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                 reinterpret_cast<LPCSTR>(&LoadConfig),
                 &resolvedModule)
-            && resolvedModule != nullptr
-            && GetModuleFileNameA(resolvedModule, modulePath, MAX_PATH) != 0) {
-            found = true;
+            && resolvedModule != nullptr) {
+            const DWORD pathLength = GetModuleFileNameA(resolvedModule, modulePath, MAX_PATH);
+            found = pathLength > 0 && pathLength < MAX_PATH;
         }
     }
 
     if (!found) {
-        if (GetModuleFileNameA(nullptr, modulePath, MAX_PATH) == 0) {
-            return;
-        }
+        return false;
     }
 
-    char dirPath[MAX_PATH] = {};
-    BuildDirFromPath(dirPath, modulePath);
-
     char iniPath[MAX_PATH] = {};
-    _snprintf_s(iniPath, _TRUNCATE, "%stagOnPlayer.ini", dirPath);
-    strcpy_s(g_tagOnPlayerIniPath, iniPath);
+    if (!BuildTagOnPlayerIniPath(modulePath, iniPath, sizeof(iniPath))) {
+        return false;
+    }
+    std::memcpy(g_tagOnPlayerIniPath, iniPath, sizeof(g_tagOnPlayerIniPath));
 
-    WriteDefaultTagOnPlayerIniIfAbsent(iniPath);
+    if (!WriteDefaultTagOnPlayerIniIfAbsent(iniPath)) {
+        g_tagOnPlayerIniPath[0] = '\0';
+        return false;
+    }
 
     char commandBuf[64] = {};
     GetPrivateProfileStringA(kConfigSection, kConfigKeyCommand, "", commandBuf, sizeof(commandBuf), iniPath);
@@ -788,6 +928,12 @@ void LoadConfig() {
 
     int enabled = GetPrivateProfileIntA(kConfigSection, kConfigKeyEnabled, 1, iniPath);
     g_state.renderEnabled = (enabled != 0);
+
+    const int drawHealthBar = GetPrivateProfileIntA(kConfigSection, kConfigKeyDrawHealthBar, 1, iniPath);
+    g_state.drawHealthBar = (drawHealthBar != 0);
+
+    const int drawArmorBar = GetPrivateProfileIntA(kConfigSection, kConfigKeyDrawArmorBar, 1, iniPath);
+    g_state.drawArmorBar = (drawArmorBar != 0);
 
     int mirror = GetPrivateProfileIntA(kConfigSection, kConfigKeyMirrorOwnChatBubble, 1, iniPath);
     g_state.mirrorOwnChatBubble = (mirror != 0);
@@ -841,6 +987,12 @@ void LoadConfig() {
     char enabledStr[4] = {};
     _snprintf_s(enabledStr, _TRUNCATE, "%d", g_state.renderEnabled ? 1 : 0);
     WritePrivateProfileStringA(kConfigSection, kConfigKeyEnabled, enabledStr, iniPath);
+    char drawHealthBarStr[4] = {};
+    _snprintf_s(drawHealthBarStr, _TRUNCATE, "%d", g_state.drawHealthBar ? 1 : 0);
+    WritePrivateProfileStringA(kConfigSection, kConfigKeyDrawHealthBar, drawHealthBarStr, iniPath);
+    char drawArmorBarStr[4] = {};
+    _snprintf_s(drawArmorBarStr, _TRUNCATE, "%d", g_state.drawArmorBar ? 1 : 0);
+    WritePrivateProfileStringA(kConfigSection, kConfigKeyDrawArmorBar, drawArmorBarStr, iniPath);
     char mirrorStr[4] = {};
     _snprintf_s(mirrorStr, _TRUNCATE, "%d", g_state.mirrorOwnChatBubble ? 1 : 0);
     WritePrivateProfileStringA(kConfigSection, kConfigKeyMirrorOwnChatBubble, mirrorStr, iniPath);
@@ -872,6 +1024,7 @@ void LoadConfig() {
     _snprintf_s(stackMarginStr, _TRUNCATE, "%d", g_state.stackedChatBubbleMarginPx);
     WritePrivateProfileStringA(
         kConfigSection, kConfigKeyStackedChatBubbleMarginPx, stackMarginStr, iniPath);
+    return true;
 }
 
 DWORD WINAPI InitializePlugin(void*) {
@@ -880,8 +1033,13 @@ DWORD WINAPI InitializePlugin(void*) {
         Sleep(10);
     }
 
-    LoadConfig();
-    MH_Initialize();
+    if (!LoadConfig()) {
+        return 0;
+    }
+    const MH_STATUS initializeStatus = MH_Initialize();
+    if (initializeStatus != MH_OK && initializeStatus != MH_ERROR_ALREADY_INITIALIZED) {
+        return 0;
+    }
 
     for (;;) {
         HMODULE sampModule = GetModuleHandleA("samp.dll");

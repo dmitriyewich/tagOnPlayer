@@ -27,8 +27,8 @@ struct BubbleSlot {
 
 static_assert(sizeof(BubbleSlot) == 0x118, "BubbleSlot must match CChatBubble::Player stride");
 
-// Снимок слота для очереди + собственная метка времени (GetTickCount): не зависит
-// от внутренних часов SA:MP, истечение считаем по m_lifeSpan слота (длительность в мс).
+// Снимок слота для очереди + собственная метка времени только для сортировки.
+// Истечение ниже повторяет штатное unsigned-сравнение SA:MP по полям слота.
 struct QueuedBubble {
     BubbleSlot slot;
     DWORD addedTick = 0;
@@ -43,13 +43,19 @@ constexpr float kWorldLineStep = 0.0125f;
 // Базовый подъём всего блока, чтобы новейший не заезжал на ник (в строках).
 constexpr float kStackBaseLiftLines = 1.0f;
 
-using ChatBubbleAddFn = std::int16_t(__thiscall*)(
+using ChatBubbleAddFn = void(__thiscall*)(
     void*, unsigned int, const char*, D3DCOLOR, float, int);
 using ChatBubbleDrawFn = void(__thiscall*)(void*);
 
 chat_bubble::RuntimeConfig g_runtime;
 ChatBubbleAddFn g_originalChatBubbleAdd = nullptr;
 ChatBubbleDrawFn g_originalChatBubbleDraw = nullptr;
+
+void* g_stackAddHookTarget = nullptr;
+void* g_stackDrawHookTarget = nullptr;
+float* g_protectedHeightGlobal = nullptr;
+DWORD g_heightOldProtect = 0;
+bool g_heightProtectionChanged = false;
 
 std::array<std::vector<QueuedBubble>, kMaxPlayerSlots> g_stackedBubbles;
 
@@ -60,6 +66,70 @@ float* HeightGlobalPtr() {
     }
     return reinterpret_cast<float*>(
         g_runtime.sampBase + g_runtime.version->chatBubbleHeightGlobalRva);
+}
+
+bool CreateQueuedStackHook(void* target, void* detour, void** original, void*& trackedTarget) {
+    if (target == nullptr || detour == nullptr || trackedTarget != nullptr) {
+        return false;
+    }
+    if (MH_CreateHook(target, detour, original) != MH_OK) {
+        return false;
+    }
+
+    trackedTarget = target;
+    if (MH_QueueEnableHook(target) != MH_OK) {
+        MH_RemoveHook(target);
+        trackedTarget = nullptr;
+        return false;
+    }
+    return true;
+}
+
+bool RemoveTrackedStackHook(void*& target) {
+    if (target == nullptr) {
+        return true;
+    }
+
+    const MH_STATUS status = MH_RemoveHook(target);
+    if (status != MH_OK && status != MH_ERROR_NOT_CREATED) {
+        return false;
+    }
+    target = nullptr;
+    return true;
+}
+
+bool ProtectHeightGlobal() {
+    float* const heightGlobal = HeightGlobalPtr();
+    if (heightGlobal == nullptr || g_heightProtectionChanged) {
+        return false;
+    }
+
+    DWORD oldProtect = 0;
+    if (!VirtualProtect(heightGlobal, sizeof(*heightGlobal), PAGE_READWRITE, &oldProtect)) {
+        return false;
+    }
+
+    g_protectedHeightGlobal = heightGlobal;
+    g_heightOldProtect = oldProtect;
+    g_heightProtectionChanged = true;
+    return true;
+}
+
+void RestoreHeightProtection() {
+    if (!g_heightProtectionChanged || g_protectedHeightGlobal == nullptr) {
+        return;
+    }
+
+    DWORD ignored = 0;
+    if (VirtualProtect(
+            g_protectedHeightGlobal,
+            sizeof(*g_protectedHeightGlobal),
+            g_heightOldProtect,
+            &ignored)) {
+        g_heightProtectionChanged = false;
+        g_protectedHeightGlobal = nullptr;
+        g_heightOldProtect = 0;
+    }
 }
 
 unsigned int StackMax() {
@@ -74,13 +144,12 @@ unsigned int StackMax() {
 }
 
 bool IsAlive(const QueuedBubble& entry, DWORD now) {
-    if (entry.addedTick == 0 || !entry.slot.m_bExists) {
+    if (!entry.slot.m_bExists) {
         return false;
     }
-    if (entry.slot.m_lifeSpan <= 0) {
-        return true;
-    }
-    return now - entry.addedTick < static_cast<DWORD>(entry.slot.m_lifeSpan);
+    const DWORD expiresAt =
+        static_cast<DWORD>(entry.slot.m_creationTick) + static_cast<DWORD>(entry.slot.m_lifeSpan);
+    return now <= expiresAt;
 }
 
 // Снимок свежесозданного слота в очередь игрока: дедуп по тексту, иначе занимаем
@@ -141,7 +210,7 @@ int BubbleLineCount(const char* text) {
 // {RRGGBB} (m_color = 0xFFRRGGBB). При переполнении 256 байт отбрасываем старейшие.
 // Возвращает число вошедших баблов.
 int BuildCombined(const std::vector<QueuedBubble>& queue, DWORD now, char (&out)[256]) {
-    char lines[chat_bubble::kMaxStackedBubblesHardMax][168];
+    char lines[chat_bubble::kMaxStackedBubblesHardMax][chat_bubble::kLineMax + 8u];
     int lineLen[chat_bubble::kMaxStackedBubblesHardMax] = {};
     int count = 0;  // новейшие вперёд
 
@@ -210,12 +279,20 @@ void DrawStacked(void* chatBubble) {
     stacked.clear();
     if (heightGlobal != nullptr) {
         for (unsigned int id = 0; id < kMaxPlayerSlots; ++id) {
+            const auto& queue = g_stackedBubbles[id];
             unsigned int alive = 0;
-            for (const QueuedBubble& entry : g_stackedBubbles[id]) {
+            for (const QueuedBubble& entry : queue) {
                 if (IsAlive(entry, now) && ++alive >= 2) {
-                    stacked.push_back(id);
                     break;
                 }
+            }
+            if (alive < 2) {
+                continue;
+            }
+
+            char probe[256] = {};
+            if (BuildCombined(queue, now, probe) >= 2) {
+                stacked.push_back(id);
             }
         }
     }
@@ -270,7 +347,7 @@ void DrawStacked(void* chatBubble) {
     std::memcpy(slots, backup.data(), sizeof(BubbleSlot) * kMaxPlayerSlots);
 }
 
-std::int16_t __fastcall ChatBubbleAddDetour(
+void __fastcall ChatBubbleAddDetour(
     void* thisPtr,
     void* /*edx*/,
     unsigned int playerId,
@@ -279,11 +356,10 @@ std::int16_t __fastcall ChatBubbleAddDetour(
     float drawDistance,
     int lifeSpan) {
     if (g_originalChatBubbleAdd == nullptr) {
-        return 0;
+        return;
     }
 
-    const std::int16_t result =
-        g_originalChatBubbleAdd(thisPtr, playerId, text, color, drawDistance, lifeSpan);
+    g_originalChatBubbleAdd(thisPtr, playerId, text, color, drawDistance, lifeSpan);
 
     if (g_runtime.stackChatBubbles && thisPtr != nullptr && playerId < kMaxPlayerSlots) {
         const BubbleSlot& fresh = reinterpret_cast<const BubbleSlot*>(thisPtr)[playerId];
@@ -291,8 +367,6 @@ std::int16_t __fastcall ChatBubbleAddDetour(
             QueueSlotSnapshot(fresh, playerId, GetTickCount());
         }
     }
-
-    return result;
 }
 
 void __fastcall ChatBubbleDrawDetour(void* thisPtr, void* /*edx*/) {
@@ -312,20 +386,20 @@ namespace chat_bubble {
 
 void SyncStackRuntime(const RuntimeConfig& config) {
     g_runtime = config;
-    const unsigned int cap = StackMax();
-    for (auto& queue : g_stackedBubbles) {
-        queue.resize(cap);
-    }
 }
 
 bool InstallStackHooks() {
     if (!g_runtime.stackChatBubbles || g_runtime.version == nullptr || g_runtime.sampBase == 0) {
         return true;
     }
-
-    if (float* const heightGlobal = HeightGlobalPtr()) {
-        DWORD oldProtect = 0;
-        VirtualProtect(heightGlobal, sizeof(float), PAGE_EXECUTE_READWRITE, &oldProtect);
+    if (g_runtime.version->chatBubbleAddOffset == 0
+        || g_runtime.version->chatBubbleDrawOffset == 0
+        || g_stackAddHookTarget != nullptr || g_stackDrawHookTarget != nullptr
+        || g_heightProtectionChanged) {
+        return false;
+    }
+    if (!ProtectHeightGlobal()) {
+        return false;
     }
 
     void* const addTarget =
@@ -333,25 +407,36 @@ bool InstallStackHooks() {
     void* const drawTarget =
         reinterpret_cast<void*>(g_runtime.sampBase + g_runtime.version->chatBubbleDrawOffset);
 
-    if (MH_CreateHook(
+    if (!CreateQueuedStackHook(
             addTarget,
             reinterpret_cast<void*>(&ChatBubbleAddDetour),
-            reinterpret_cast<void**>(&g_originalChatBubbleAdd))
-        != MH_OK) {
-        return false;
-    }
-    if (MH_EnableHook(addTarget) != MH_OK) {
+            reinterpret_cast<void**>(&g_originalChatBubbleAdd),
+            g_stackAddHookTarget)) {
+        RollbackStackHooks();
         return false;
     }
 
-    if (MH_CreateHook(
+    if (!CreateQueuedStackHook(
             drawTarget,
             reinterpret_cast<void*>(&ChatBubbleDrawDetour),
-            reinterpret_cast<void**>(&g_originalChatBubbleDraw))
-        != MH_OK) {
+            reinterpret_cast<void**>(&g_originalChatBubbleDraw),
+            g_stackDrawHookTarget)) {
+        RollbackStackHooks();
         return false;
     }
-    return MH_EnableHook(drawTarget) == MH_OK;
+    return true;
+}
+
+void RollbackStackHooks() {
+    const bool drawRemoved = RemoveTrackedStackHook(g_stackDrawHookTarget);
+    const bool addRemoved = RemoveTrackedStackHook(g_stackAddHookTarget);
+    if (drawRemoved) {
+        g_originalChatBubbleDraw = nullptr;
+        RestoreHeightProtection();
+    }
+    if (addRemoved) {
+        g_originalChatBubbleAdd = nullptr;
+    }
 }
 
 }  // namespace chat_bubble

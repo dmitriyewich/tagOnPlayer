@@ -5,7 +5,6 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#include <limits>
 
 #include "chat_bubble.h"
 #include "external/MinHook/include/MinHook.h"
@@ -19,7 +18,6 @@ extern "C" void ChatBubblePoolNullTrampoline_EcxLeaJe11();
 namespace {
 
 constexpr std::size_t kLocalSkipJePatchBytes = 6;
-constexpr std::size_t kPoolNullTrampPatchBytesMax = 11;
 constexpr std::size_t kRemoteChainGuardPatchBytes = 5;
 
 using LocalPlayerChatFn = void(__thiscall*)(void*, const char*);
@@ -36,6 +34,12 @@ void* g_poolResumeMid = nullptr;
 void* g_poolSkip = nullptr;
 void* g_remoteChainLoadResume = nullptr;
 void* g_remoteChainPedResume = nullptr;
+
+void* g_poolHookTarget = nullptr;
+void* g_remoteChainLoadHookTarget = nullptr;
+void* g_remoteChainPedHookTarget = nullptr;
+void* g_localSkipHookTarget = nullptr;
+void* g_localPlayerChatHookTarget = nullptr;
 
 template <typename T>
 T* ReadGlobalObject(std::uint32_t offset) {
@@ -317,67 +321,38 @@ void SplitRestIntoSegments(
     TrimCopyRange(after, after + std::strlen(after), seg1, segCap);
 }
 
-bool WriteBytes(const void* address, const void* data, std::size_t size) {
-    DWORD oldProtect = 0;
-    if (!VirtualProtect(const_cast<void*>(address), size, PAGE_EXECUTE_READWRITE, &oldProtect)) {
-        return false;
-    }
-
-    std::memcpy(const_cast<void*>(address), data, size);
-    FlushInstructionCache(GetCurrentProcess(), address, size);
-
-    DWORD restoredProtect = 0;
-    VirtualProtect(const_cast<void*>(address), size, oldProtect, &restoredProtect);
-    return true;
-}
-
-bool BuildJumpPatch(std::uint8_t* buffer, std::size_t size, const void* source, const void* destination) {
-    if (size < 5) {
-        return false;
-    }
-
-    std::memset(buffer, 0x90, size);
-    buffer[0] = 0xE9;
-
-    const auto sourceAddress = reinterpret_cast<std::uintptr_t>(source);
-    const auto destinationAddress = reinterpret_cast<std::uintptr_t>(destination);
-    const auto delta =
-        static_cast<long long>(destinationAddress) - static_cast<long long>(sourceAddress + 5);
-
-    if (delta < std::numeric_limits<std::int32_t>::min()
-        || delta > std::numeric_limits<std::int32_t>::max()) {
-        return false;
-    }
-
-    const auto relative = static_cast<std::int32_t>(delta);
-    std::memcpy(buffer + 1, &relative, sizeof(relative));
-    return true;
-}
-
 bool LikelyHeapDataPointer(const void* p) {
     const auto u = reinterpret_cast<std::uintptr_t>(p);
     return u >= 0x00010000u && u <= 0x7FFEFFFFu;
 }
 
-bool LooksLikeNearJeSkip(const void* address) {
+bool IsNearJeTo(const void* address, const void* expectedTarget) {
     const auto* bytes = static_cast<const std::uint8_t*>(address);
-    return bytes[0] == 0x0F && bytes[1] == 0x84;
+    if (bytes[0] != 0x0F || bytes[1] != 0x84) {
+        return false;
+    }
+
+    std::int32_t relative = 0;
+    std::memcpy(&relative, bytes + 2, sizeof(relative));
+    const auto branchEnd = reinterpret_cast<std::uintptr_t>(bytes + kLocalSkipJePatchBytes);
+    const auto target = branchEnd + static_cast<std::uintptr_t>(relative);
+    return target == reinterpret_cast<std::uintptr_t>(expectedTarget);
 }
 
-bool LooksLikePoolNullEcxJe8(const void* address) {
+bool LooksLikePoolNullEcxJe8(const void* address, const void* expectedSkip) {
     const auto* bytes = static_cast<const std::uint8_t*>(address);
-    return bytes[0] == 0x85 && bytes[1] == 0xC9 && bytes[2] == 0x0F && bytes[3] == 0x84;
+    return bytes[0] == 0x85 && bytes[1] == 0xC9 && IsNearJeTo(bytes + 2, expectedSkip);
 }
 
-bool LooksLikePoolNullEdxJe8(const void* address) {
+bool LooksLikePoolNullEdxJe8(const void* address, const void* expectedSkip) {
     const auto* bytes = static_cast<const std::uint8_t*>(address);
-    return bytes[0] == 0x85 && bytes[1] == 0xD2 && bytes[2] == 0x0F && bytes[3] == 0x84;
+    return bytes[0] == 0x85 && bytes[1] == 0xD2 && IsNearJeTo(bytes + 2, expectedSkip);
 }
 
-bool LooksLikePoolNullEcxLeaJe11(const void* address) {
+bool LooksLikePoolNullEcxLeaJe11(const void* address, const void* expectedSkip) {
     const auto* bytes = static_cast<const std::uint8_t*>(address);
     return bytes[0] == 0x85 && bytes[1] == 0xC9 && bytes[2] == 0x8D && bytes[3] == 0x04
-        && bytes[4] == 0x97 && bytes[5] == 0x0F && bytes[6] == 0x84;
+        && bytes[4] == 0x97 && IsNearJeTo(bytes + 5, expectedSkip);
 }
 
 bool LooksLikeRemoteChainLoad(const void* address) {
@@ -392,129 +367,122 @@ bool LooksLikeRemoteChainPed(const void* address) {
         && bytes[4] == 0xC9;
 }
 
-bool ApplyPoolNullTrampoline() {
+struct LocalDrawHookPlan {
+    void* poolTarget = nullptr;
+    void* poolDetour = nullptr;
+    void* poolResume = nullptr;
+    void* poolResumeMid = nullptr;
+    void* poolSkip = nullptr;
+    void* remoteLoadTarget = nullptr;
+    void* remoteLoadResume = nullptr;
+    void* remotePedTarget = nullptr;
+    void* remotePedResume = nullptr;
+    void* localSkipTarget = nullptr;
+    void* localSkipResume = nullptr;
+};
+
+bool BuildLocalDrawHookPlan(LocalDrawHookPlan& plan) {
     if (g_runtime.version == nullptr || g_runtime.sampBase == 0) {
-        return true;
-    }
-
-    const std::uint8_t kind = g_runtime.version->chatBubblePoolNullTrampKind;
-    const std::uint32_t patchRva = g_runtime.version->chatBubblePoolNullTrampPatchRva;
-    if (kind == kChatBubblePoolTrampNone || patchRva == 0) {
-        return true;
-    }
-
-    const std::size_t patchBytes =
-        (kind == kChatBubblePoolTrampEcxLeaJe11) ? kPoolNullTrampPatchBytesMax : 8u;
-    void* const patchAt = reinterpret_cast<void*>(g_runtime.sampBase + patchRva);
-
-    bool signatureOk = false;
-    if (kind == kChatBubblePoolTrampEcxJe8) {
-        signatureOk = LooksLikePoolNullEcxJe8(patchAt);
-    } else if (kind == kChatBubblePoolTrampEdxJe8) {
-        signatureOk = LooksLikePoolNullEdxJe8(patchAt);
-    } else if (kind == kChatBubblePoolTrampEcxLeaJe11) {
-        signatureOk = LooksLikePoolNullEcxLeaJe11(patchAt);
-    }
-    if (!signatureOk) {
         return false;
     }
 
-    g_poolResume =
-        reinterpret_cast<void*>(g_runtime.sampBase + g_runtime.version->chatBubblePoolNullTrampResumeRva);
-    if (g_runtime.version->chatBubblePoolNullTrampResumeMidRva != 0) {
-        g_poolResumeMid =
-            reinterpret_cast<void*>(g_runtime.sampBase + g_runtime.version->chatBubblePoolNullTrampResumeMidRva);
+    const SampVersionInfo& version = *g_runtime.version;
+    if (version.chatBubblePoolNullTrampSkipRva == 0 || version.chatBubbleLocalSkipJeRva == 0) {
+        return false;
+    }
+
+    plan.poolSkip = reinterpret_cast<void*>(
+        g_runtime.sampBase + version.chatBubblePoolNullTrampSkipRva);
+
+    const std::uint8_t kind = version.chatBubblePoolNullTrampKind;
+    const std::uint32_t poolRva = version.chatBubblePoolNullTrampPatchRva;
+    if (kind == kChatBubblePoolTrampNone) {
+        if (poolRva != 0) {
+            return false;
+        }
     } else {
-        g_poolResumeMid = nullptr;
-    }
-    g_poolSkip =
-        reinterpret_cast<void*>(g_runtime.sampBase + g_runtime.version->chatBubblePoolNullTrampSkipRva);
+        if (poolRva == 0 || version.chatBubblePoolNullTrampResumeRva == 0
+            || version.chatBubblePoolNullTrampResumeMidRva == 0) {
+            return false;
+        }
 
-    if (g_poolResumeMid == nullptr) {
+        plan.poolTarget = reinterpret_cast<void*>(g_runtime.sampBase + poolRva);
+        plan.poolResume = reinterpret_cast<void*>(
+            g_runtime.sampBase + version.chatBubblePoolNullTrampResumeRva);
+        plan.poolResumeMid = reinterpret_cast<void*>(
+            g_runtime.sampBase + version.chatBubblePoolNullTrampResumeMidRva);
+
+        bool signatureOk = false;
+        if (kind == kChatBubblePoolTrampEcxJe8) {
+            signatureOk = LooksLikePoolNullEcxJe8(plan.poolTarget, plan.poolSkip);
+            plan.poolDetour = reinterpret_cast<void*>(&ChatBubblePoolNullTrampoline_EcxJe8);
+        } else if (kind == kChatBubblePoolTrampEdxJe8) {
+            signatureOk = LooksLikePoolNullEdxJe8(plan.poolTarget, plan.poolSkip);
+            plan.poolDetour = reinterpret_cast<void*>(&ChatBubblePoolNullTrampoline_EdxJe8);
+        } else if (kind == kChatBubblePoolTrampEcxLeaJe11) {
+            signatureOk = LooksLikePoolNullEcxLeaJe11(plan.poolTarget, plan.poolSkip);
+            plan.poolDetour = reinterpret_cast<void*>(&ChatBubblePoolNullTrampoline_EcxLeaJe11);
+        }
+        if (!signatureOk) {
+            return false;
+        }
+    }
+
+    const std::uint32_t loadRva = version.chatBubbleRemoteChainLoadGuardRva;
+    const std::uint32_t pedRva = version.chatBubbleRemoteChainPedGuardRva;
+    if ((loadRva == 0) != (pedRva == 0)) {
         return false;
     }
-
-    const void* trampEntry = nullptr;
-    if (kind == kChatBubblePoolTrampEcxJe8) {
-        trampEntry = reinterpret_cast<const void*>(&ChatBubblePoolNullTrampoline_EcxJe8);
-    } else if (kind == kChatBubblePoolTrampEdxJe8) {
-        trampEntry = reinterpret_cast<const void*>(&ChatBubblePoolNullTrampoline_EdxJe8);
-    } else {
-        trampEntry = reinterpret_cast<const void*>(&ChatBubblePoolNullTrampoline_EcxLeaJe11);
+    if (loadRva != 0) {
+        plan.remoteLoadTarget = reinterpret_cast<void*>(g_runtime.sampBase + loadRva);
+        plan.remotePedTarget = reinterpret_cast<void*>(g_runtime.sampBase + pedRva);
+        if (!LooksLikeRemoteChainLoad(plan.remoteLoadTarget)
+            || !LooksLikeRemoteChainPed(plan.remotePedTarget)) {
+            return false;
+        }
+        plan.remoteLoadResume = plan.remotePedTarget;
+        plan.remotePedResume = static_cast<std::uint8_t*>(plan.remotePedTarget)
+            + kRemoteChainGuardPatchBytes;
     }
 
-    std::uint8_t patchBuf[kPoolNullTrampPatchBytesMax]{};
-    if (!BuildJumpPatch(patchBuf, patchBytes, patchAt, trampEntry)) {
+    plan.localSkipTarget = reinterpret_cast<void*>(
+        g_runtime.sampBase + version.chatBubbleLocalSkipJeRva);
+    if (!IsNearJeTo(plan.localSkipTarget, plan.poolSkip)) {
         return false;
     }
-
-    return WriteBytes(patchAt, patchBuf, patchBytes);
+    plan.localSkipResume = static_cast<std::uint8_t*>(plan.localSkipTarget)
+        + kLocalSkipJePatchBytes;
+    return true;
 }
 
-bool ApplyRemoteChainGuards() {
-    if (g_runtime.version == nullptr || g_runtime.sampBase == 0) {
+bool CreateQueuedHook(void* target, void* detour, void** original, void*& trackedTarget) {
+    if (target == nullptr || detour == nullptr || trackedTarget != nullptr) {
+        return false;
+    }
+    if (MH_CreateHook(target, detour, original) != MH_OK) {
         return false;
     }
 
-    const std::uint32_t loadRva = g_runtime.version->chatBubbleRemoteChainLoadGuardRva;
-    const std::uint32_t pedRva = g_runtime.version->chatBubbleRemoteChainPedGuardRva;
-    if (loadRva == 0 && pedRva == 0) {
-        return true;
-    }
-    if (loadRva == 0 || pedRva == 0 || g_poolSkip == nullptr) {
+    trackedTarget = target;
+    if (MH_QueueEnableHook(target) != MH_OK) {
+        MH_RemoveHook(target);
+        trackedTarget = nullptr;
         return false;
     }
-
-    void* const loadAt = reinterpret_cast<void*>(g_runtime.sampBase + loadRva);
-    void* const pedAt = reinterpret_cast<void*>(g_runtime.sampBase + pedRva);
-    if (!LooksLikeRemoteChainLoad(loadAt) || !LooksLikeRemoteChainPed(pedAt)) {
-        return false;
-    }
-
-    g_remoteChainLoadResume = pedAt;
-    g_remoteChainPedResume =
-        reinterpret_cast<void*>(g_runtime.sampBase + pedRva + kRemoteChainGuardPatchBytes);
-
-    std::uint8_t loadPatch[kRemoteChainGuardPatchBytes]{};
-    std::uint8_t pedPatch[kRemoteChainGuardPatchBytes]{};
-    if (!BuildJumpPatch(
-            loadPatch,
-            sizeof(loadPatch),
-            loadAt,
-            reinterpret_cast<const void*>(&ChatBubbleRemoteChainLoadGuardTrampoline))) {
-        return false;
-    }
-    if (!BuildJumpPatch(
-            pedPatch,
-            sizeof(pedPatch),
-            pedAt,
-            reinterpret_cast<const void*>(&ChatBubbleRemoteChainPedGuardTrampoline))) {
-        return false;
-    }
-
-    if (!WriteBytes(loadAt, loadPatch, sizeof(loadPatch))) {
-        return false;
-    }
-    return WriteBytes(pedAt, pedPatch, sizeof(pedPatch));
+    return true;
 }
 
-bool ApplyLocalDrawBypass() {
-    if (g_runtime.version == nullptr || g_runtime.sampBase == 0) {
-        return false;
-    }
-    if (g_runtime.version->chatBubbleLocalSkipJeRva == 0) {
-        return false;
+bool RemoveTrackedHook(void*& target) {
+    if (target == nullptr) {
+        return true;
     }
 
-    void* const patchAt =
-        reinterpret_cast<void*>(g_runtime.sampBase + g_runtime.version->chatBubbleLocalSkipJeRva);
-    if (!LooksLikeNearJeSkip(patchAt)) {
+    const MH_STATUS status = MH_RemoveHook(target);
+    if (status != MH_OK && status != MH_ERROR_NOT_CREATED) {
         return false;
     }
-
-    static constexpr std::uint8_t kNops[kLocalSkipJePatchBytes] = {
-        0x90, 0x90, 0x90, 0x90, 0x90, 0x90};
-    return WriteBytes(patchAt, kNops, sizeof(kNops));
+    target = nullptr;
+    return true;
 }
 
 }  // namespace
@@ -1091,13 +1059,73 @@ bool WantLocalDrawPatches(bool mirrorOwnChatBubble, unsigned int overlayRuleCoun
 }
 
 bool InstallLocalDrawPatches() {
-    if (!ApplyPoolNullTrampoline()) {
+    if (g_poolHookTarget != nullptr || g_remoteChainLoadHookTarget != nullptr
+        || g_remoteChainPedHookTarget != nullptr || g_localSkipHookTarget != nullptr) {
         return false;
     }
-    if (!ApplyRemoteChainGuards()) {
+
+    LocalDrawHookPlan plan{};
+    if (!BuildLocalDrawHookPlan(plan)) {
         return false;
     }
-    return ApplyLocalDrawBypass();
+
+    g_poolResume = plan.poolResume;
+    g_poolResumeMid = plan.poolResumeMid;
+    g_poolSkip = plan.poolSkip;
+    g_remoteChainLoadResume = plan.remoteLoadResume;
+    g_remoteChainPedResume = plan.remotePedResume;
+
+    if (plan.poolTarget != nullptr
+        && !CreateQueuedHook(
+            plan.poolTarget,
+            plan.poolDetour,
+            nullptr,
+            g_poolHookTarget)) {
+        RollbackLocalDrawHooks();
+        return false;
+    }
+    if (plan.remoteLoadTarget != nullptr
+        && !CreateQueuedHook(
+            plan.remoteLoadTarget,
+            reinterpret_cast<void*>(&ChatBubbleRemoteChainLoadGuardTrampoline),
+            nullptr,
+            g_remoteChainLoadHookTarget)) {
+        RollbackLocalDrawHooks();
+        return false;
+    }
+    if (plan.remotePedTarget != nullptr
+        && !CreateQueuedHook(
+            plan.remotePedTarget,
+            reinterpret_cast<void*>(&ChatBubbleRemoteChainPedGuardTrampoline),
+            nullptr,
+            g_remoteChainPedHookTarget)) {
+        RollbackLocalDrawHooks();
+        return false;
+    }
+    if (!CreateQueuedHook(
+            plan.localSkipTarget,
+            plan.localSkipResume,
+            nullptr,
+            g_localSkipHookTarget)) {
+        RollbackLocalDrawHooks();
+        return false;
+    }
+    return true;
+}
+
+void RollbackLocalDrawHooks() {
+    const bool localSkipRemoved = RemoveTrackedHook(g_localSkipHookTarget);
+    const bool remotePedRemoved = RemoveTrackedHook(g_remoteChainPedHookTarget);
+    const bool remoteLoadRemoved = RemoveTrackedHook(g_remoteChainLoadHookTarget);
+    const bool poolRemoved = RemoveTrackedHook(g_poolHookTarget);
+
+    if (localSkipRemoved && remotePedRemoved && remoteLoadRemoved && poolRemoved) {
+        g_remoteChainPedResume = nullptr;
+        g_remoteChainLoadResume = nullptr;
+        g_poolSkip = nullptr;
+        g_poolResumeMid = nullptr;
+        g_poolResume = nullptr;
+    }
 }
 
 bool InstallLocalPlayerChatHook() {
@@ -1108,16 +1136,27 @@ bool InstallLocalPlayerChatHook() {
         return true;
     }
 
-    void* chatTarget =
-        reinterpret_cast<void*>(g_runtime.sampBase + g_runtime.version->localPlayerChatOffset);
-    const MH_STATUS status = MH_CreateHook(
-        chatTarget,
-        reinterpret_cast<void*>(&LocalPlayerChatDetour),
-        reinterpret_cast<void**>(&g_originalLocalPlayerChat));
-    if (status != MH_OK) {
+    if (g_localPlayerChatHookTarget != nullptr) {
         return false;
     }
-    return MH_EnableHook(chatTarget) == MH_OK;
+
+    void* const chatTarget =
+        reinterpret_cast<void*>(g_runtime.sampBase + g_runtime.version->localPlayerChatOffset);
+    if (!CreateQueuedHook(
+            chatTarget,
+            reinterpret_cast<void*>(&LocalPlayerChatDetour),
+            reinterpret_cast<void**>(&g_originalLocalPlayerChat),
+            g_localPlayerChatHookTarget)) {
+        RollbackLocalPlayerChatHook();
+        return false;
+    }
+    return true;
+}
+
+void RollbackLocalPlayerChatHook() {
+    if (RemoveTrackedHook(g_localPlayerChatHookTarget)) {
+        g_originalLocalPlayerChat = nullptr;
+    }
 }
 
 void PushLocalPlayerBubble(

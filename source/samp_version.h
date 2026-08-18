@@ -38,6 +38,10 @@ struct SampVersionInfo {
     std::uint32_t beginHealthBarOffset;
     std::uint32_t endHealthBarOffset;
     std::uint32_t drawHealthBarOffset;
+    // Режим «только броня»: пропуск трёх HP-примитивов только для локального вызова.
+    std::uint32_t healthBarHpGatePatchRva;
+    std::uint32_t healthBarHpGateResumeRva;
+    std::uint32_t healthBarHpGateSkipRva;
     std::uint32_t getPlayerPoolOffset;
     std::uint32_t getLocalPlayerOffset;
     std::uint32_t getNameByIdOffset;
