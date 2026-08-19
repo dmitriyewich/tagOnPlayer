@@ -78,8 +78,10 @@ bool CreateQueuedStackHook(void* target, void* detour, void** original, void*& t
 
     trackedTarget = target;
     if (MH_QueueEnableHook(target) != MH_OK) {
-        MH_RemoveHook(target);
-        trackedTarget = nullptr;
+        const MH_STATUS removeStatus = MH_RemoveHook(target);
+        if (removeStatus == MH_OK || removeStatus == MH_ERROR_NOT_CREATED) {
+            trackedTarget = nullptr;
+        }
         return false;
     }
     return true;
@@ -115,9 +117,9 @@ bool ProtectHeightGlobal() {
     return true;
 }
 
-void RestoreHeightProtection() {
+bool RestoreHeightProtection() {
     if (!g_heightProtectionChanged || g_protectedHeightGlobal == nullptr) {
-        return;
+        return true;
     }
 
     DWORD ignored = 0;
@@ -129,7 +131,9 @@ void RestoreHeightProtection() {
         g_heightProtectionChanged = false;
         g_protectedHeightGlobal = nullptr;
         g_heightOldProtect = 0;
+        return true;
     }
+    return false;
 }
 
 unsigned int StackMax() {
@@ -275,8 +279,8 @@ void DrawStacked(void* chatBubble) {
 
     float* const heightGlobal = HeightGlobalPtr();
 
-    static std::vector<unsigned int> stacked;
-    stacked.clear();
+    static std::array<unsigned int, kMaxPlayerSlots> stacked;
+    std::size_t stackedCount = 0;
     if (heightGlobal != nullptr) {
         for (unsigned int id = 0; id < kMaxPlayerSlots; ++id) {
             const auto& queue = g_stackedBubbles[id];
@@ -292,12 +296,12 @@ void DrawStacked(void* chatBubble) {
 
             char probe[256] = {};
             if (BuildCombined(queue, now, probe) >= 2) {
-                stacked.push_back(id);
+                stacked[stackedCount++] = id;
             }
         }
     }
 
-    if (stacked.empty()) {
+    if (stackedCount == 0) {
         g_originalChatBubbleDraw(chatBubble);  // нет стеков — штатное поведение
         return;
     }
@@ -307,7 +311,8 @@ void DrawStacked(void* chatBubble) {
 
     // Уровень 0 без игроков со стеком (их слоты — одиночный новейший): остальные
     // игроки рисуются штатно, а стеки заменим многострочными баблами ниже.
-    for (unsigned int id : stacked) {
+    for (std::size_t i = 0; i < stackedCount; ++i) {
+        const unsigned int id = stacked[i];
         slots[id].m_bExists = FALSE;
     }
     g_originalChatBubbleDraw(chatBubble);
@@ -317,7 +322,8 @@ void DrawStacked(void* chatBubble) {
         slots[id].m_bExists = FALSE;  // чистый холст: по одному стеку за проход
     }
 
-    for (unsigned int id : stacked) {
+    for (std::size_t i = 0; i < stackedCount; ++i) {
+        const unsigned int id = stacked[i];
         const auto& queue = g_stackedBubbles[id];
         const BubbleSlot* const newest = NthAlive(queue, 0, now);
         if (newest == nullptr) {
@@ -361,7 +367,8 @@ void __fastcall ChatBubbleAddDetour(
 
     g_originalChatBubbleAdd(thisPtr, playerId, text, color, drawDistance, lifeSpan);
 
-    if (g_runtime.stackChatBubbles && thisPtr != nullptr && playerId < kMaxPlayerSlots) {
+    if (chat_bubble::HooksOperational() && g_runtime.stackChatBubbles
+        && thisPtr != nullptr && playerId < kMaxPlayerSlots) {
         const BubbleSlot& fresh = reinterpret_cast<const BubbleSlot*>(thisPtr)[playerId];
         if (fresh.m_bExists) {
             QueueSlotSnapshot(fresh, playerId, GetTickCount());
@@ -373,7 +380,9 @@ void __fastcall ChatBubbleDrawDetour(void* thisPtr, void* /*edx*/) {
     if (g_originalChatBubbleDraw == nullptr) {
         return;
     }
-    if (g_runtime.stackChatBubbles) {
+    if (!chat_bubble::HooksOperational()) {
+        g_originalChatBubbleDraw(thisPtr);
+    } else if (g_runtime.stackChatBubbles) {
         DrawStacked(thisPtr);
     } else {
         g_originalChatBubbleDraw(thisPtr);
@@ -427,16 +436,18 @@ bool InstallStackHooks() {
     return true;
 }
 
-void RollbackStackHooks() {
+bool RollbackStackHooks() {
     const bool drawRemoved = RemoveTrackedStackHook(g_stackDrawHookTarget);
     const bool addRemoved = RemoveTrackedStackHook(g_stackAddHookTarget);
+    bool protectionRestored = true;
     if (drawRemoved) {
         g_originalChatBubbleDraw = nullptr;
-        RestoreHeightProtection();
+        protectionRestored = RestoreHeightProtection();
     }
     if (addRemoved) {
         g_originalChatBubbleAdd = nullptr;
     }
+    return drawRemoved && addRemoved && protectionRestored;
 }
 
 }  // namespace chat_bubble

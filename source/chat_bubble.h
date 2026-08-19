@@ -52,17 +52,19 @@ struct RuntimeConfig {
 
 void Configure(const RuntimeConfig& config);
 void Shutdown();
+void SetHooksOperational(bool operational);
+bool HooksOperational();
 
 bool ParseColorString(const char* input, D3DCOLOR* outColor);
 void BuildOverlayText(char* out, std::size_t cap, const OverlayCommandRule& rule, const char* rest);
 
 bool WantLocalDrawPatches(bool mirrorOwnChatBubble, unsigned int overlayRuleCount, bool stackChatBubbles);
 bool InstallLocalDrawPatches();
-void RollbackLocalDrawHooks();
+bool RollbackLocalDrawHooks();
 bool InstallLocalPlayerChatHook();
-void RollbackLocalPlayerChatHook();
+bool RollbackLocalPlayerChatHook();
 bool InstallStackHooks();
-void RollbackStackHooks();
+bool RollbackStackHooks();
 
 void SyncStackRuntime(const RuntimeConfig& config);
 

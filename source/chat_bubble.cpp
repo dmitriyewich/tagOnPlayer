@@ -14,6 +14,7 @@ extern "C" void ChatBubbleRemoteChainPedGuardTrampoline();
 extern "C" void ChatBubblePoolNullTrampoline_EcxJe8();
 extern "C" void ChatBubblePoolNullTrampoline_EdxJe8();
 extern "C" void ChatBubblePoolNullTrampoline_EcxLeaJe11();
+extern "C" void ChatBubbleLocalSkipTrampoline();
 
 namespace {
 
@@ -24,6 +25,7 @@ using LocalPlayerChatFn = void(__thiscall*)(void*, const char*);
 
 chat_bubble::RuntimeConfig g_runtime;
 LocalPlayerChatFn g_originalLocalPlayerChat = nullptr;
+volatile LONG g_hooksOperational = FALSE;
 
 HDC g_measureDc = nullptr;
 HFONT g_measureFont = nullptr;
@@ -34,12 +36,22 @@ void* g_poolResumeMid = nullptr;
 void* g_poolSkip = nullptr;
 void* g_remoteChainLoadResume = nullptr;
 void* g_remoteChainPedResume = nullptr;
+void* g_localSkipResume = nullptr;
+
+void* g_originalPoolHook = nullptr;
+void* g_originalRemoteChainLoadHook = nullptr;
+void* g_originalRemoteChainPedHook = nullptr;
+void* g_originalLocalSkipHook = nullptr;
 
 void* g_poolHookTarget = nullptr;
 void* g_remoteChainLoadHookTarget = nullptr;
 void* g_remoteChainPedHookTarget = nullptr;
 void* g_localSkipHookTarget = nullptr;
 void* g_localPlayerChatHookTarget = nullptr;
+
+bool AreHooksOperational() {
+    return InterlockedCompareExchange(&g_hooksOperational, FALSE, FALSE) != FALSE;
+}
 
 template <typename T>
 T* ReadGlobalObject(std::uint32_t offset) {
@@ -465,8 +477,10 @@ bool CreateQueuedHook(void* target, void* detour, void** original, void*& tracke
 
     trackedTarget = target;
     if (MH_QueueEnableHook(target) != MH_OK) {
-        MH_RemoveHook(target);
-        trackedTarget = nullptr;
+        const MH_STATUS removeStatus = MH_RemoveHook(target);
+        if (removeStatus == MH_OK || removeStatus == MH_ERROR_NOT_CREATED) {
+            trackedTarget = nullptr;
+        }
         return false;
     }
     return true;
@@ -680,6 +694,13 @@ extern "C" int __cdecl ChatBubbleR3RowChainOk(const void* poolBase, unsigned int
 
 extern "C" __declspec(naked) void ChatBubbleRemoteChainLoadGuardTrampoline() {
     __asm {
+        pushfd
+        cmp dword ptr [g_hooksOperational], 0
+        jne L_operational
+        popfd
+        jmp dword ptr [g_originalRemoteChainLoadHook]
+L_operational:
+        popfd
         push ecx
         push edx
         push eax
@@ -701,6 +722,13 @@ L_skip:
 
 extern "C" __declspec(naked) void ChatBubbleRemoteChainPedGuardTrampoline() {
     __asm {
+        pushfd
+        cmp dword ptr [g_hooksOperational], 0
+        jne L_operational
+        popfd
+        jmp dword ptr [g_originalRemoteChainPedHook]
+L_operational:
+        popfd
         push edx
         push eax
         push 4
@@ -721,6 +749,13 @@ L_skip:
 
 extern "C" __declspec(naked) void ChatBubblePoolNullTrampoline_EcxJe8() {
     __asm {
+        pushfd
+        cmp dword ptr [g_hooksOperational], 0
+        jne L_operational
+        popfd
+        jmp dword ptr [g_originalPoolHook]
+L_operational:
+        popfd
         push eax
         push ecx
         push edx
@@ -771,6 +806,13 @@ L_skip_row:
 
 extern "C" __declspec(naked) void ChatBubblePoolNullTrampoline_EdxJe8() {
     __asm {
+        pushfd
+        cmp dword ptr [g_hooksOperational], 0
+        jne L_operational
+        popfd
+        jmp dword ptr [g_originalPoolHook]
+L_operational:
+        popfd
         push eax
         push ecx
         push edx
@@ -822,6 +864,13 @@ L_skip_edx:
 
 extern "C" __declspec(naked) void ChatBubblePoolNullTrampoline_EcxLeaJe11() {
     __asm {
+        pushfd
+        cmp dword ptr [g_hooksOperational], 0
+        jne L_operational
+        popfd
+        jmp dword ptr [g_originalPoolHook]
+L_operational:
+        popfd
         push ecx
         push edx
         push esi
@@ -861,6 +910,19 @@ L_nonempty_pool_chain_bad:
     }
 }
 
+extern "C" __declspec(naked) void ChatBubbleLocalSkipTrampoline() {
+    __asm {
+        pushfd
+        cmp dword ptr [g_hooksOperational], 0
+        jne L_operational
+        popfd
+        jmp dword ptr [g_originalLocalSkipHook]
+L_operational:
+        popfd
+        jmp dword ptr [g_localSkipResume]
+    }
+}
+
 namespace {
 
 void __fastcall LocalPlayerChatDetour(void* thisPtr, void* /*edx*/, const char* text) {
@@ -868,7 +930,7 @@ void __fastcall LocalPlayerChatDetour(void* thisPtr, void* /*edx*/, const char* 
         g_originalLocalPlayerChat(thisPtr, text);
     }
 
-    if (!g_runtime.mirrorOwnChatBubble) {
+    if (!AreHooksOperational() || !g_runtime.mirrorOwnChatBubble) {
         return;
     }
     if (text == nullptr || text[0] == '\0') {
@@ -899,6 +961,14 @@ namespace chat_bubble {
 void Configure(const RuntimeConfig& config) {
     g_runtime = config;
     SyncStackRuntime(config);
+}
+
+void SetHooksOperational(bool operational) {
+    InterlockedExchange(&g_hooksOperational, operational ? TRUE : FALSE);
+}
+
+bool HooksOperational() {
+    return AreHooksOperational();
 }
 
 void Shutdown() {
@@ -1074,12 +1144,13 @@ bool InstallLocalDrawPatches() {
     g_poolSkip = plan.poolSkip;
     g_remoteChainLoadResume = plan.remoteLoadResume;
     g_remoteChainPedResume = plan.remotePedResume;
+    g_localSkipResume = plan.localSkipResume;
 
     if (plan.poolTarget != nullptr
         && !CreateQueuedHook(
             plan.poolTarget,
             plan.poolDetour,
-            nullptr,
+            &g_originalPoolHook,
             g_poolHookTarget)) {
         RollbackLocalDrawHooks();
         return false;
@@ -1088,7 +1159,7 @@ bool InstallLocalDrawPatches() {
         && !CreateQueuedHook(
             plan.remoteLoadTarget,
             reinterpret_cast<void*>(&ChatBubbleRemoteChainLoadGuardTrampoline),
-            nullptr,
+            &g_originalRemoteChainLoadHook,
             g_remoteChainLoadHookTarget)) {
         RollbackLocalDrawHooks();
         return false;
@@ -1097,15 +1168,15 @@ bool InstallLocalDrawPatches() {
         && !CreateQueuedHook(
             plan.remotePedTarget,
             reinterpret_cast<void*>(&ChatBubbleRemoteChainPedGuardTrampoline),
-            nullptr,
+            &g_originalRemoteChainPedHook,
             g_remoteChainPedHookTarget)) {
         RollbackLocalDrawHooks();
         return false;
     }
     if (!CreateQueuedHook(
             plan.localSkipTarget,
-            plan.localSkipResume,
-            nullptr,
+            reinterpret_cast<void*>(&ChatBubbleLocalSkipTrampoline),
+            &g_originalLocalSkipHook,
             g_localSkipHookTarget)) {
         RollbackLocalDrawHooks();
         return false;
@@ -1113,7 +1184,7 @@ bool InstallLocalDrawPatches() {
     return true;
 }
 
-void RollbackLocalDrawHooks() {
+bool RollbackLocalDrawHooks() {
     const bool localSkipRemoved = RemoveTrackedHook(g_localSkipHookTarget);
     const bool remotePedRemoved = RemoveTrackedHook(g_remoteChainPedHookTarget);
     const bool remoteLoadRemoved = RemoveTrackedHook(g_remoteChainLoadHookTarget);
@@ -1122,10 +1193,16 @@ void RollbackLocalDrawHooks() {
     if (localSkipRemoved && remotePedRemoved && remoteLoadRemoved && poolRemoved) {
         g_remoteChainPedResume = nullptr;
         g_remoteChainLoadResume = nullptr;
+        g_localSkipResume = nullptr;
         g_poolSkip = nullptr;
         g_poolResumeMid = nullptr;
         g_poolResume = nullptr;
+        g_originalLocalSkipHook = nullptr;
+        g_originalRemoteChainPedHook = nullptr;
+        g_originalRemoteChainLoadHook = nullptr;
+        g_originalPoolHook = nullptr;
     }
+    return localSkipRemoved && remotePedRemoved && remoteLoadRemoved && poolRemoved;
 }
 
 bool InstallLocalPlayerChatHook() {
@@ -1153,10 +1230,12 @@ bool InstallLocalPlayerChatHook() {
     return true;
 }
 
-void RollbackLocalPlayerChatHook() {
-    if (RemoveTrackedHook(g_localPlayerChatHookTarget)) {
+bool RollbackLocalPlayerChatHook() {
+    const bool removed = RemoveTrackedHook(g_localPlayerChatHookTarget);
+    if (removed) {
         g_originalLocalPlayerChat = nullptr;
     }
+    return removed;
 }
 
 void PushLocalPlayerBubble(
@@ -1164,7 +1243,7 @@ void PushLocalPlayerBubble(
     const char* text,
     D3DCOLOR color,
     int lifeMs) {
-    if (g_runtime.version == nullptr || context.id >= 1004u) {
+    if (!HooksOperational() || g_runtime.version == nullptr || context.id >= 1004u) {
         return;
     }
 

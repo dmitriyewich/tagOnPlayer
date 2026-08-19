@@ -71,4 +71,9 @@ struct SampVersionInfo {
     // Временный сдвиг этой константы поднимает баббл на distance*Δ — рычаг стопки вверх.
     std::uint32_t chatBubbleHeightGlobalRva;
     std::uint16_t sampBubbleDrawTextLinePx;
+    // Первая инструкция после пары health/label: перед ней либо штатные CALL,
+    // либо точный R3-1 профиль 10×NOP; сам post обязан оставаться каноническим.
+    std::uint32_t renderLoopPostRva;
+    std::uint32_t renderLoopFollowingObjectRva;
+    std::uint32_t renderLoopFollowingCallRva;
 };

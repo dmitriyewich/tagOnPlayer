@@ -2,6 +2,7 @@
 #define NOMINMAX
 #include <windows.h>
 
+#include <atomic>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -9,6 +10,7 @@
 
 #include "chat_bubble.h"
 #include "external/MinHook/include/MinHook.h"
+#include "render_loop_hook.h"
 
 static_assert(sizeof(void*) == 4, "tagOnPlayer.asi must be built for Win32.");
 
@@ -16,7 +18,6 @@ namespace {
 
 constexpr DWORD kGtaLoadStateAddress = 0x00C8D4C0;
 constexpr std::uintptr_t kTheCameraAddress = 0x00B6F028;
-constexpr std::size_t kHookPatchSize = 9;
 constexpr unsigned int kHeadBoneId = 8;
 constexpr D3DCOLOR kFallbackLabelColor = 0xFFFFFFFFu;
 
@@ -75,18 +76,16 @@ struct GameCamera {
 constexpr std::array<SampVersionInfo, 8> kSupportedVersions{{
     // chatBubbleDrawOffset — RVA CChatBubble::Draw (канон SAMP-API / rizin); chatBubbleLocalSkipJeRva — начало near-je
     // «пропуск слота», если флаг видимости бабла нулевой (в т.ч. локальный игрок); патч: 6×NOP поверх 0F 84 …
-    {0x31DF13, SampVersion::R1,    "R1",    0x0021A0F8, 0x0021A0B0, 0x00070D40, 0x0006FC30, 0x00065C60, 0x000686A0, 0x000686B0, 0x000686C0, 0x00068FD0, 0x00068670, 0x000689C0, 0x00068D67, 0x00068D6D, 0x00068DB6, 0x00001160, 0x00001A30, 0x00013CE0, 0x00003D90, 0x000A65A0, 0x000A6610, 0x000A6650, 0x000A8D70, 0x00000004, 0x00000000, 0x000057F0, 0x0021A0DC, 0x00063250, 0x00063310, 0x000633DA, 0x000633B7, 0x000633BF, 0x000633F4, 0x00063495, 0x00000000, 0x00000000, kChatBubblePoolTrampEcxJe8, 0x000D795C, 257},
-    {0x3195DD, SampVersion::R2,    "R2",    0x0021A100, 0x0021A0B8, 0x00070DE0, 0x0006FCD0, 0x00065D30, 0x00068770, 0x00068780, 0x00068790, 0x000690A0, 0x00068740, 0x00068A90, 0x00068E37, 0x00068E3D, 0x00068E86, 0x00001170, 0x00001A40, 0x00013DA0, 0x00003DA0, 0x000A6770, 0x000A67E0, 0x000A6820, 0x000A8F40, 0x00000000, 0x00000000, 0x000058C0, 0x0021A0E4, 0x00063320, 0x000633E0, 0x000634AA, 0x00063481, 0x0006348C, 0x000634C3, 0x00063564, 0x00000000, 0x00000000, kChatBubblePoolTrampEcxLeaJe11, 0x000D796C, 257},
-    {0x0CC490, SampVersion::R3,    "R3",    0x0026E8DC, 0x0026E890, 0x00074C30, 0x00073B20, 0x00069190, 0x0006C610, 0x0006C620, 0x0006C630, 0x0006CF40, 0x0006C5E0, 0x0006C930, 0x0006CCD7, 0x0006CCDD, 0x0006CD26, 0x00001160, 0x00001A30, 0x00016F00, 0x00003DA0, 0x000AB430, 0x000AB480, 0x000AB4C0, 0x000ADC00, 0x00002F1C, 0x00000000, 0x00005820, 0x0026E8C0, 0x000666A0, 0x00066760, 0x0006682C, 0x00066805, 0x0006680D, 0x00066846, 0x000668E7, 0x00000000, 0x00000000, kChatBubblePoolTrampEdxJe8, 0x000E9C3C, 257},
-    {0x0CC4D0, SampVersion::R3_1,  "R3-1",  0x0026E8DC, 0x0026E890, 0x00074C30, 0x00073B20, 0x00069190, 0x0006C610, 0x0006C620, 0x0006C630, 0x0006CF40, 0x0006C5E0, 0x0006C930, 0x0006CCD7, 0x0006CCDD, 0x0006CD26, 0x00001160, 0x00001A30, 0x00016F00, 0x00003DA0, 0x000AB450, 0x000AB4C0, 0x000AB500, 0x000ADBF0, 0x00002F1C, 0x00000000, 0x00005820, 0x0026E8C0, 0x000666A0, 0x00066760, 0x0006682C, 0x00066805, 0x0006680D, 0x00066846, 0x000668E7, 0x00000000, 0x00000000, kChatBubblePoolTrampEdxJe8, 0x000E9C3C, 257},
-    {0x0CBCB0, SampVersion::R4,    "R4",    0x0026EA0C, 0x0026E9C0, 0x00075360, 0x00074240, 0x000698C0, 0x0006CD40, 0x0006CD50, 0x0006CD60, 0x0006D670, 0x0006CD10, 0x0006D060, 0x0006D407, 0x0006D40D, 0x0006D456, 0x00001170, 0x00001A40, 0x00017570, 0x00003F10, 0x000ABCF0, 0x000ABD60, 0x000ABDA0, 0x000AE490, 0x0000000C, 0x00000104, 0x00005918, 0x0026E9F0, 0x00066DD0, 0x00066E90, 0x00066F60, 0x00066F31, 0x00066F3C, 0x00066F7C, 0x0006701D, 0x00000000, 0x00000000, kChatBubblePoolTrampEcxLeaJe11, 0x000E9C94, 257},
-    {0x0CBCD0, SampVersion::R4_2,  "R4-2",  0x0026EA0C, 0x0026E9C0, 0x00075390, 0x00074270, 0x00069900, 0x0006CD80, 0x0006CD90, 0x0006CDA0, 0x0006D6B0, 0x0006CD50, 0x0006D0A0, 0x0006D447, 0x0006D44D, 0x0006D496, 0x00001170, 0x00001A40, 0x000175C0, 0x00003F20, 0x000ABD20, 0x000ABD90, 0x000ABDD0, 0x000AE4C0, 0x00000004, 0x00000104, 0x00005A10, 0x0026E9F0, 0x00066E10, 0x00066ED0, 0x00066FA0, 0x00066F6E, 0x00066F79, 0x00066FBC, 0x0006705D, 0x00000000, 0x00000000, kChatBubblePoolTrampEcxLeaJe11, 0x000E9C94, 257},
-    {0x0CBC90, SampVersion::R5_1,  "R5-1",  0x0026EB94, 0x0026EB48, 0x00075330, 0x00074210, 0x00069900, 0x0006CD80, 0x0006CD90, 0x0006CDA0, 0x0006D6B0, 0x0006CD50, 0x0006D0A0, 0x0006D447, 0x0006D44D, 0x0006D496, 0x00001170, 0x00001A40, 0x000175C0, 0x00003F20, 0x000ABCE0, 0x000ABD50, 0x000ABD90, 0x000AE480, 0x00000004, 0x00000104, 0x00005A10, 0x0026EB78, 0x00066E10, 0x00066ED0, 0x00066FA0, 0x00066F6E, 0x00066F79, 0x00066FBC, 0x0006705D, 0x00000000, 0x00000000, kChatBubblePoolTrampEcxLeaJe11, 0x000E9C94, 257},
-    {0x0FDB60, SampVersion::DL_R1, "DL-R1", 0x002ACA24, 0x002AC9D8, 0x00074DC0, 0x00073CB0, 0x00069340, 0x0006C7C0, 0x0006C7D0, 0x0006C7E0, 0x0006D0F0, 0x0006C790, 0x0006CAE0, 0x0006CE87, 0x0006CE8D, 0x0006CED6, 0x00001170, 0x00001A80, 0x000170D0, 0x00003E20, 0x000AB900, 0x000AB970, 0x000AB9B0, 0x000AE080, 0x00000000, 0x00000000, 0x00005860, 0x002ACA08, 0x00066890, 0x00066950, 0x00066A1A, 0x000669F1, 0x000669FC, 0x00066A33, 0x00066AD4, 0x00066A03, 0x00066A0A, kChatBubblePoolTrampEcxLeaJe11, 0x0011BCCC, 257},
+    {0x31DF13, SampVersion::R1,    "R1",    0x0021A0F8, 0x0021A0B0, 0x00070D40, 0x0006FC30, 0x00065C60, 0x000686A0, 0x000686B0, 0x000686C0, 0x00068FD0, 0x00068670, 0x000689C0, 0x00068D67, 0x00068D6D, 0x00068DB6, 0x00001160, 0x00001A30, 0x00013CE0, 0x00003D90, 0x000A65A0, 0x000A6610, 0x000A6650, 0x000A8D70, 0x00000004, 0x00000000, 0x000057F0, 0x0021A0DC, 0x00063250, 0x00063310, 0x000633DA, 0x000633B7, 0x000633BF, 0x000633F4, 0x00063495, 0x00000000, 0x00000000, kChatBubblePoolTrampEcxJe8, 0x000D795C, 257, 0x0007119A, 0x0021A0F0, 0x00062EF0},
+    {0x3195DD, SampVersion::R2,    "R2",    0x0021A100, 0x0021A0B8, 0x00070DE0, 0x0006FCD0, 0x00065D30, 0x00068770, 0x00068780, 0x00068790, 0x000690A0, 0x00068740, 0x00068A90, 0x00068E37, 0x00068E3D, 0x00068E86, 0x00001170, 0x00001A40, 0x00013DA0, 0x00003DA0, 0x000A6770, 0x000A67E0, 0x000A6820, 0x000A8F40, 0x00000000, 0x00000000, 0x000058C0, 0x0021A0E4, 0x00063320, 0x000633E0, 0x000634AA, 0x00063481, 0x0006348C, 0x000634C3, 0x00063564, 0x00000000, 0x00000000, kChatBubblePoolTrampEcxLeaJe11, 0x000D796C, 257, 0x0007123A, 0x0021A0F8, 0x00062FC0},
+    {0x0CC490, SampVersion::R3,    "R3",    0x0026E8DC, 0x0026E890, 0x00074C30, 0x00073B20, 0x00069190, 0x0006C610, 0x0006C620, 0x0006C630, 0x0006CF40, 0x0006C5E0, 0x0006C930, 0x0006CCD7, 0x0006CCDD, 0x0006CD26, 0x00001160, 0x00001A30, 0x00016F00, 0x00003DA0, 0x000AB430, 0x000AB480, 0x000AB4C0, 0x000ADC00, 0x00002F1C, 0x00000000, 0x00005820, 0x0026E8C0, 0x000666A0, 0x00066760, 0x0006682C, 0x00066805, 0x0006680D, 0x00066846, 0x000668E7, 0x00000000, 0x00000000, kChatBubblePoolTrampEdxJe8, 0x000E9C3C, 257, 0x0007508A, 0x0026E8D4, 0x00066340},
+    {0x0CC4D0, SampVersion::R3_1,  "R3-1",  0x0026E8DC, 0x0026E890, 0x00074C30, 0x00073B20, 0x00069190, 0x0006C610, 0x0006C620, 0x0006C630, 0x0006CF40, 0x0006C5E0, 0x0006C930, 0x0006CCD7, 0x0006CCDD, 0x0006CD26, 0x00001160, 0x00001A30, 0x00016F00, 0x00003DA0, 0x000AB450, 0x000AB4C0, 0x000AB500, 0x000ADBF0, 0x00002F1C, 0x00000000, 0x00005820, 0x0026E8C0, 0x000666A0, 0x00066760, 0x0006682C, 0x00066805, 0x0006680D, 0x00066846, 0x000668E7, 0x00000000, 0x00000000, kChatBubblePoolTrampEdxJe8, 0x000E9C3C, 257, 0x0007508A, 0x0026E8D4, 0x00066340},
+    {0x0CBCB0, SampVersion::R4,    "R4",    0x0026EA0C, 0x0026E9C0, 0x00075360, 0x00074240, 0x000698C0, 0x0006CD40, 0x0006CD50, 0x0006CD60, 0x0006D670, 0x0006CD10, 0x0006D060, 0x0006D407, 0x0006D40D, 0x0006D456, 0x00001170, 0x00001A40, 0x00017570, 0x00003F10, 0x000ABCF0, 0x000ABD60, 0x000ABDA0, 0x000AE490, 0x0000000C, 0x00000104, 0x00005918, 0x0026E9F0, 0x00066DD0, 0x00066E90, 0x00066F60, 0x00066F31, 0x00066F3C, 0x00066F7C, 0x0006701D, 0x00000000, 0x00000000, kChatBubblePoolTrampEcxLeaJe11, 0x000E9C94, 257, 0x000757CA, 0x0026EA04, 0x00066A70},
+    {0x0CBCD0, SampVersion::R4_2,  "R4-2",  0x0026EA0C, 0x0026E9C0, 0x00075390, 0x00074270, 0x00069900, 0x0006CD80, 0x0006CD90, 0x0006CDA0, 0x0006D6B0, 0x0006CD50, 0x0006D0A0, 0x0006D447, 0x0006D44D, 0x0006D496, 0x00001170, 0x00001A40, 0x000175C0, 0x00003F20, 0x000ABD20, 0x000ABD90, 0x000ABDD0, 0x000AE4C0, 0x00000004, 0x00000104, 0x00005A10, 0x0026E9F0, 0x00066E10, 0x00066ED0, 0x00066FA0, 0x00066F6E, 0x00066F79, 0x00066FBC, 0x0006705D, 0x00000000, 0x00000000, kChatBubblePoolTrampEcxLeaJe11, 0x000E9C94, 257, 0x000757F9, 0x0026EA04, 0x00066AB0},
+    {0x0CBC90, SampVersion::R5_1,  "R5-1",  0x0026EB94, 0x0026EB48, 0x00075330, 0x00074210, 0x00069900, 0x0006CD80, 0x0006CD90, 0x0006CDA0, 0x0006D6B0, 0x0006CD50, 0x0006D0A0, 0x0006D447, 0x0006D44D, 0x0006D496, 0x00001170, 0x00001A40, 0x000175C0, 0x00003F20, 0x000ABCE0, 0x000ABD50, 0x000ABD90, 0x000AE480, 0x00000004, 0x00000104, 0x00005A10, 0x0026EB78, 0x00066E10, 0x00066ED0, 0x00066FA0, 0x00066F6E, 0x00066F79, 0x00066FBC, 0x0006705D, 0x00000000, 0x00000000, kChatBubblePoolTrampEcxLeaJe11, 0x000E9C94, 257, 0x00075799, 0x0026EB8C, 0x00066AB0},
+    {0x0FDB60, SampVersion::DL_R1, "DL-R1", 0x002ACA24, 0x002AC9D8, 0x00074DC0, 0x00073CB0, 0x00069340, 0x0006C7C0, 0x0006C7D0, 0x0006C7E0, 0x0006D0F0, 0x0006C790, 0x0006CAE0, 0x0006CE87, 0x0006CE8D, 0x0006CED6, 0x00001170, 0x00001A80, 0x000170D0, 0x00003E20, 0x000AB900, 0x000AB970, 0x000AB9B0, 0x000AE080, 0x00000000, 0x00000000, 0x00005860, 0x002ACA08, 0x00066890, 0x00066950, 0x00066A1A, 0x000669F1, 0x000669FC, 0x00066A33, 0x00066AD4, 0x00066A03, 0x00066A0A, kChatBubblePoolTrampEcxLeaJe11, 0x0011BCCC, 257, 0x0007521A, 0x002ACA1C, 0x00066530},
 }};
 
-/** Циклы тегов — `CPlayerTags::__thiscall` (`this` в `ECX`). Хук — `__fastcall(void*,void*)`: тот же `ECX`, второй аргумент в `EDX` не используется (совместимо с точкой входа). */
-using RenderLoopFn = void(__thiscall*)(void* thisPtr);
 using SendCommandFn = void(__thiscall*)(void*, const char*);
 
 struct PluginState {
@@ -94,8 +93,8 @@ struct PluginState {
     HMODULE sampModule = nullptr;
     std::uintptr_t sampBase = 0;
     const SampVersionInfo* version = nullptr;
-    RenderLoopFn originalLabelLoop = nullptr;
-    RenderLoopFn originalHealthLoop = nullptr;
+    std::atomic<bool> hooksOperational{false};
+    std::atomic<bool> bubbleHooksAvailable{false};
     bool renderEnabled = true;
     bool drawHealthBar = true;
     bool drawArmorBar = true;
@@ -119,6 +118,11 @@ volatile std::uint8_t g_skipLocalHealthBarHp = 0;
 void* g_originalHealthBarHpGate = nullptr;
 void* g_healthBarHpGateSkip = nullptr;
 void* g_healthBarHpGateTarget = nullptr;
+void* g_renderLoopHealthPostTarget = nullptr;
+void* g_originalRenderLoopHealthPost = nullptr;
+void* g_renderLoopLabelPostTarget = nullptr;
+void* g_originalRenderLoopLabelPost = nullptr;
+bool g_renderLoopCallsSuppressed = false;
 
 extern "C" __declspec(naked) void HealthBarHpGateTrampoline() {
     __asm {
@@ -214,20 +218,22 @@ bool PrepareHealthBarHpGate() {
         return false;
     }
     if (MH_QueueEnableHook(patchAt) != MH_OK) {
-        MH_RemoveHook(patchAt);
-        g_originalHealthBarHpGate = nullptr;
-        g_healthBarHpGateSkip = nullptr;
-        g_healthBarHpGateTarget = nullptr;
+        const MH_STATUS removeStatus = MH_RemoveHook(patchAt);
+        if (removeStatus == MH_OK || removeStatus == MH_ERROR_NOT_CREATED) {
+            g_originalHealthBarHpGate = nullptr;
+            g_healthBarHpGateSkip = nullptr;
+            g_healthBarHpGateTarget = nullptr;
+        }
         return false;
     }
     return true;
 }
 
-void RollbackHealthBarHpGate() {
+bool RollbackHealthBarHpGate() {
     if (g_healthBarHpGateTarget == nullptr) {
         g_originalHealthBarHpGate = nullptr;
         g_healthBarHpGateSkip = nullptr;
-        return;
+        return true;
     }
 
     const MH_STATUS status = MH_RemoveHook(g_healthBarHpGateTarget);
@@ -235,30 +241,9 @@ void RollbackHealthBarHpGate() {
         g_originalHealthBarHpGate = nullptr;
         g_healthBarHpGateSkip = nullptr;
         g_healthBarHpGateTarget = nullptr;
+        return true;
     }
-}
-
-bool PrepareDetour(
-    void* target,
-    const void* hook,
-    RenderLoopFn& original,
-    std::uint8_t stackAllocationBytes) {
-    auto* targetBytes = static_cast<std::uint8_t*>(target);
-    const std::uint8_t expectedPrologue[kHookPatchSize] = {
-        0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF8, 0x83, 0xEC, stackAllocationBytes};
-    if (std::memcmp(targetBytes, expectedPrologue, sizeof(expectedPrologue)) != 0) {
-        return false;
-    }
-
-    if (MH_CreateHook(target, const_cast<void*>(hook), reinterpret_cast<void**>(&original)) != MH_OK) {
-        return false;
-    }
-    if (MH_QueueEnableHook(target) != MH_OK) {
-        MH_RemoveHook(target);
-        original = nullptr;
-        return false;
-    }
-    return true;
+    return false;
 }
 
 const SampVersionInfo* DetectSampVersion(HMODULE sampModule) {
@@ -283,7 +268,6 @@ const SampVersionInfo* DetectSampVersion(HMODULE sampModule) {
             return &version;
         }
     }
-
     return nullptr;
 }
 
@@ -451,47 +435,68 @@ bool BuildLocalChatBubbleContext(chat_bubble::LocalPlayerContext& context) {
     return true;
 }
 
+const chat_bubble::OverlayCommandRule* FindOverlayCommandRule(const char* text) {
+    if (text == nullptr) {
+        return nullptr;
+    }
+
+    for (unsigned int i = 0; i < g_state.overlayRuleCount; ++i) {
+        const chat_bubble::OverlayCommandRule& rule = g_state.overlayRules[i];
+        if (rule.cmd[0] != '\0' && FirstTokenEqualsNoCase(text, rule.cmd)) {
+            return &rule;
+        }
+    }
+    return nullptr;
+}
+
 void __fastcall SendCommandDetour(void* thisPtr, void* /*edx*/, const char* text) {
+    const chat_bubble::OverlayCommandRule* const overlayRule = FindOverlayCommandRule(text);
+    if (!g_state.hooksOperational.load(std::memory_order_acquire)) {
+        // Если rollback не смог снять SendCommand-detour, Forward=0 остаётся
+        // fail-closed: локальная команда не должна внезапно уйти на сервер.
+        if (overlayRule != nullptr && !overlayRule->forwardToServer) {
+            return;
+        }
+        if (g_originalSendCommand) {
+            g_originalSendCommand(thisPtr, text);
+        }
+        return;
+    }
+
     if (text && StrEqualNoCase(text, g_state.toggleCommand)) {
         g_state.renderEnabled = !g_state.renderEnabled;
         return;
     }
 
-    if (text != nullptr && g_state.overlayRuleCount > 0) {
-        for (unsigned int i = 0; i < g_state.overlayRuleCount; ++i) {
-            const chat_bubble::OverlayCommandRule& rule = g_state.overlayRules[i];
-            if (rule.cmd[0] == '\0') {
-                continue;
-            }
-            if (!FirstTokenEqualsNoCase(text, rule.cmd)) {
-                continue;
-            }
-
-            const char* rest = RestAfterFirstToken(text);
-            LocalDrawContext bubbleCtx{};
-            const bool ctxOk = BuildLocalDrawContext(bubbleCtx, kLocalDrawNone);
-
-            // Сначала штатный `SendCommand`, иначе SA:MP снова кладёт бабл (напр. /me с цветом по умолчанию)
-            // в тот же слот и перезаписывает наш `Add` с `ColorN`.
-            if (rule.forwardToServer) {
-                if (g_originalSendCommand) {
-                    g_originalSendCommand(thisPtr, text);
-                }
-            }
-
-            if (ctxOk) {
-                const chat_bubble::LocalPlayerContext bubbleContext = ToChatBubbleContext(bubbleCtx);
-                if (*rest == '\0') {
-                    chat_bubble::PushLocalPlayerBubble(bubbleContext, "", rule.color, 1);
-                } else {
-                    char bubbleText[chat_bubble::kLineMax] = {};
-                    chat_bubble::BuildOverlayText(bubbleText, sizeof(bubbleText), rule, rest);
-                    chat_bubble::PushLocalPlayerBubble(
-                        bubbleContext, bubbleText, rule.color, g_state.chatBubbleLifeMs);
-                }
-            }
-            return;
+    if (overlayRule != nullptr) {
+        const char* rest = RestAfterFirstToken(text);
+        LocalDrawContext bubbleCtx{};
+        bool ctxOk = false;
+        if (g_state.bubbleHooksAvailable.load(std::memory_order_acquire)) {
+            ctxOk = BuildLocalDrawContext(bubbleCtx, kLocalDrawNone);
         }
+
+        // Сначала штатный `SendCommand`, иначе SA:MP снова кладёт бабл (напр. /me с цветом по умолчанию)
+        // в тот же слот и перезаписывает наш `Add` с `ColorN`.
+        if (overlayRule->forwardToServer) {
+            if (g_originalSendCommand) {
+                g_originalSendCommand(thisPtr, text);
+            }
+        }
+
+        if (ctxOk) {
+            const chat_bubble::LocalPlayerContext bubbleContext = ToChatBubbleContext(bubbleCtx);
+            if (*rest == '\0') {
+                chat_bubble::PushLocalPlayerBubble(bubbleContext, "", overlayRule->color, 1);
+            } else {
+                char bubbleText[chat_bubble::kLineMax] = {};
+                chat_bubble::BuildOverlayText(
+                    bubbleText, sizeof(bubbleText), *overlayRule, rest);
+                chat_bubble::PushLocalPlayerBubble(
+                    bubbleContext, bubbleText, overlayRule->color, g_state.chatBubbleLifeMs);
+            }
+        }
+        return;
     }
 
     if (g_originalSendCommand) {
@@ -548,24 +553,163 @@ void DrawLocalHealthBar() {
     CallThis<void>(context.playerTags, g_state.version->endHealthBarOffset);
 }
 
-void __fastcall HookLabelLoop(void* thisPtr, void* /*edxUnused*/) {
-    if (g_state.originalLabelLoop != nullptr) {
-        g_state.originalLabelLoop(thisPtr);
+extern "C" void __cdecl DrawLocalHealthPost() {
+    if (g_state.hooksOperational.load(std::memory_order_acquire) && g_state.renderEnabled) {
+        DrawLocalHealthBar();
     }
+}
 
-    if (g_state.renderEnabled) {
+extern "C" void __cdecl DrawLocalLabelPost() {
+    if (g_state.hooksOperational.load(std::memory_order_acquire) && g_state.renderEnabled) {
+        if (g_renderLoopCallsSuppressed) {
+            DrawLocalHealthBar();
+        }
         DrawLocalLabel();
     }
 }
 
-void __fastcall HookHealthLoop(void* thisPtr, void* /*edxUnused*/) {
-    if (g_state.originalHealthLoop != nullptr) {
-        g_state.originalHealthLoop(thisPtr);
+extern "C" __declspec(naked) void RenderLoopHealthPostTrampoline() {
+    __asm {
+        pushfd
+        pushad
+        call DrawLocalHealthPost
+        popad
+        popfd
+        jmp dword ptr [g_originalRenderLoopHealthPost]
+    }
+}
+
+extern "C" __declspec(naked) void RenderLoopLabelPostTrampoline() {
+    __asm {
+        pushfd
+        pushad
+        call DrawLocalLabelPost
+        popad
+        popfd
+        jmp dword ptr [g_originalRenderLoopLabelPost]
+    }
+}
+
+bool DisableAndRemoveHook(void* target) {
+    if (target == nullptr) {
+        return true;
     }
 
-    if (g_state.renderEnabled) {
-        DrawLocalHealthBar();
+    const MH_STATUS disableStatus = MH_DisableHook(target);
+    if (disableStatus != MH_OK && disableStatus != MH_ERROR_DISABLED
+        && disableStatus != MH_ERROR_NOT_CREATED) {
+        return false;
     }
+
+    const MH_STATUS removeStatus = MH_RemoveHook(target);
+    return removeStatus == MH_OK || removeStatus == MH_ERROR_NOT_CREATED;
+}
+
+bool PinPluginModule() {
+    HMODULE pinnedModule = nullptr;
+    return GetModuleHandleExA(
+               GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+               reinterpret_cast<LPCSTR>(&g_state),
+               &pinnedModule)
+        != FALSE;
+}
+
+bool PrepareRenderLoopPostHooks() {
+    if (g_state.version == nullptr || g_state.sampModule == nullptr || g_state.sampBase == 0
+        || g_renderLoopHealthPostTarget != nullptr || g_originalRenderLoopHealthPost != nullptr
+        || g_renderLoopLabelPostTarget != nullptr || g_originalRenderLoopLabelPost != nullptr) {
+        return false;
+    }
+
+    const auto* const dosHeader = reinterpret_cast<const IMAGE_DOS_HEADER*>(g_state.sampModule);
+    const auto* const ntHeaders = reinterpret_cast<const IMAGE_NT_HEADERS32*>(
+        reinterpret_cast<const std::uint8_t*>(g_state.sampModule) + dosHeader->e_lfanew);
+    const std::size_t imageSize = ntHeaders->OptionalHeader.SizeOfImage;
+    auto* const labelPostTarget = reinterpret_cast<std::uint8_t*>(
+        g_state.sampBase + g_state.version->renderLoopPostRva);
+    const void* const followingObject = reinterpret_cast<const void*>(
+        g_state.sampBase + g_state.version->renderLoopFollowingObjectRva);
+    const void* const followingCallTarget = reinterpret_cast<const void*>(
+        g_state.sampBase + g_state.version->renderLoopFollowingCallRva);
+    const bool nativeCalls = render_loop_hook::MatchesPostCallSite(
+        labelPostTarget,
+        reinterpret_cast<const void*>(
+            g_state.sampBase + g_state.version->healthLoopOffset),
+        reinterpret_cast<const void*>(
+            g_state.sampBase + g_state.version->labelLoopOffset),
+        followingObject,
+        followingCallTarget,
+        g_state.sampModule,
+        imageSize);
+    const bool suppressedCalls = g_state.version->version == SampVersion::R3_1
+        && render_loop_hook::MatchesSuppressedPostCallSite(
+            labelPostTarget,
+            followingObject,
+            followingCallTarget,
+            g_state.sampModule,
+            imageSize);
+    if (!nativeCalls && !suppressedCalls) {
+        return false;
+    }
+    g_renderLoopCallsSuppressed = suppressedCalls;
+
+    // Второй CALL — точка между штатными health и label циклами. MinHook
+    // релокирует весь E8 rel32 в trampoline; участки [post-5,post) и [post,...)
+    // не пересекаются и включаются одним MH_ApplyQueued.
+    void* const healthPostTarget = labelPostTarget - 5;
+    if (!suppressedCalls && (g_state.drawHealthBar || g_state.drawArmorBar)) {
+        if (MH_CreateHook(
+                healthPostTarget,
+                reinterpret_cast<void*>(&RenderLoopHealthPostTrampoline),
+                &g_originalRenderLoopHealthPost)
+            != MH_OK) {
+            return false;
+        }
+        g_renderLoopHealthPostTarget = healthPostTarget;
+        if (MH_QueueEnableHook(healthPostTarget) != MH_OK) {
+            if (DisableAndRemoveHook(healthPostTarget)) {
+                g_renderLoopHealthPostTarget = nullptr;
+                g_originalRenderLoopHealthPost = nullptr;
+            }
+            return false;
+        }
+    }
+
+    if (MH_CreateHook(
+            labelPostTarget,
+            reinterpret_cast<void*>(&RenderLoopLabelPostTrampoline),
+            &g_originalRenderLoopLabelPost)
+        != MH_OK) {
+        if (g_renderLoopHealthPostTarget != nullptr) {
+            if (DisableAndRemoveHook(g_renderLoopHealthPostTarget)) {
+                g_renderLoopHealthPostTarget = nullptr;
+                g_originalRenderLoopHealthPost = nullptr;
+            }
+        }
+        g_originalRenderLoopLabelPost = nullptr;
+        g_renderLoopCallsSuppressed = false;
+        return false;
+    }
+    g_renderLoopLabelPostTarget = labelPostTarget;
+    if (MH_QueueEnableHook(labelPostTarget) != MH_OK) {
+        if (DisableAndRemoveHook(labelPostTarget)) {
+            g_renderLoopLabelPostTarget = nullptr;
+            g_originalRenderLoopLabelPost = nullptr;
+        }
+        if (g_renderLoopHealthPostTarget != nullptr) {
+            if (DisableAndRemoveHook(g_renderLoopHealthPostTarget)) {
+                g_renderLoopHealthPostTarget = nullptr;
+                g_originalRenderLoopHealthPost = nullptr;
+            }
+        }
+        if (g_renderLoopLabelPostTarget == nullptr
+            && g_renderLoopHealthPostTarget == nullptr) {
+            g_renderLoopCallsSuppressed = false;
+        }
+        return false;
+    }
+
+    return true;
 }
 
 bool InstallHooks() {
@@ -585,108 +729,131 @@ bool InstallHooks() {
     bubbleConfig.stackMax = g_state.stackedChatBubbleMax;
     bubbleConfig.stackMarginPx = g_state.stackedChatBubbleMarginPx;
     chat_bubble::Configure(bubbleConfig);
+    chat_bubble::SetHooksOperational(false);
 
-    void* const labelTarget =
-        reinterpret_cast<void*>(g_state.sampBase + g_state.version->labelLoopOffset);
-    void* const healthTarget =
-        reinterpret_cast<void*>(g_state.sampBase + g_state.version->healthLoopOffset);
     void* const sendCommandTarget =
         reinterpret_cast<void*>(g_state.sampBase + g_state.version->sendCommandOffset);
-    bool labelPrepared = false;
-    bool healthPrepared = false;
     bool sendCommandPrepared = false;
+    bool bubbleHooksAvailable = true;
 
-    const auto rollback = [&](bool disableCommittedHooks) {
-        if (disableCommittedHooks) {
-            MH_QueueDisableHook(MH_ALL_HOOKS);
-            MH_ApplyQueued();
+    const auto degradeBubbleHooks = [&]() {
+        bool removed = chat_bubble::RollbackStackHooks();
+        removed = chat_bubble::RollbackLocalPlayerChatHook() && removed;
+        removed = chat_bubble::RollbackLocalDrawHooks() && removed;
+        bubbleHooksAvailable = false;
+        if (!removed) {
+            // Остаточные optional-detours остаются только passthrough при
+            // SetHooksOperational(false); pin исключает dangling code.
+            (void)PinPluginModule();
         }
-        chat_bubble::RollbackStackHooks();
-        chat_bubble::RollbackLocalPlayerChatHook();
+    };
+
+    struct RollbackResult {
+        bool coreRemoved = true;
+        bool bubblesRemoved = true;
+        bool residualPinned = true;
+    };
+    const auto rollback = [&]() {
+        g_state.hooksOperational.store(false, std::memory_order_release);
+        g_state.bubbleHooksAvailable.store(false, std::memory_order_release);
+        chat_bubble::SetHooksOperational(false);
+        RollbackResult result{};
+        result.bubblesRemoved = chat_bubble::RollbackStackHooks();
+        result.bubblesRemoved = chat_bubble::RollbackLocalPlayerChatHook()
+            && result.bubblesRemoved;
         if (sendCommandPrepared) {
-            const MH_STATUS status = MH_RemoveHook(sendCommandTarget);
-            if (status == MH_OK || status == MH_ERROR_NOT_CREATED) {
+            if (DisableAndRemoveHook(sendCommandTarget)) {
                 g_originalSendCommand = nullptr;
+            } else {
+                result.coreRemoved = false;
             }
         }
-        if (healthPrepared) {
-            const MH_STATUS status = MH_RemoveHook(healthTarget);
-            if (status == MH_OK || status == MH_ERROR_NOT_CREATED) {
-                g_state.originalHealthLoop = nullptr;
+        if (g_renderLoopLabelPostTarget != nullptr) {
+            if (DisableAndRemoveHook(g_renderLoopLabelPostTarget)) {
+                g_renderLoopLabelPostTarget = nullptr;
+                g_originalRenderLoopLabelPost = nullptr;
+            } else {
+                result.coreRemoved = false;
             }
         }
-        if (labelPrepared) {
-            const MH_STATUS status = MH_RemoveHook(labelTarget);
-            if (status == MH_OK || status == MH_ERROR_NOT_CREATED) {
-                g_state.originalLabelLoop = nullptr;
+        if (g_renderLoopHealthPostTarget != nullptr) {
+            if (DisableAndRemoveHook(g_renderLoopHealthPostTarget)) {
+                g_renderLoopHealthPostTarget = nullptr;
+                g_originalRenderLoopHealthPost = nullptr;
+            } else {
+                result.coreRemoved = false;
             }
         }
-        chat_bubble::RollbackLocalDrawHooks();
-        RollbackHealthBarHpGate();
+        if (g_renderLoopLabelPostTarget == nullptr
+            && g_renderLoopHealthPostTarget == nullptr) {
+            g_renderLoopCallsSuppressed = false;
+        }
+        result.bubblesRemoved = chat_bubble::RollbackLocalDrawHooks()
+            && result.bubblesRemoved;
+        result.coreRemoved = RollbackHealthBarHpGate() && result.coreRemoved;
+        if (!result.coreRemoved || !result.bubblesRemoved) {
+            result.residualPinned = PinPluginModule();
+        }
+        return result;
     };
 
     if (!PrepareHealthBarHpGate()) {
-        rollback(false);
+        rollback();
         return false;
     }
 
     if (chat_bubble::WantLocalDrawPatches(
             g_state.mirrorOwnChatBubble, g_state.overlayRuleCount, g_state.stackChatBubbles)) {
         if (!chat_bubble::InstallLocalDrawPatches()) {
-            rollback(false);
-            return false;
+            // Bubble-функции независимы от Nick/HP/armor. Arizona отключает
+            // CChatBubble::Draw, поэтому сохраняем основной render-hook.
+            degradeBubbleHooks();
         }
     }
 
-    if (!PrepareDetour(
-            labelTarget,
-            reinterpret_cast<const void*>(&HookLabelLoop),
-            g_state.originalLabelLoop,
-            0x08)) {
-        rollback(false);
+    if (!PrepareRenderLoopPostHooks()) {
+        rollback();
         return false;
     }
-    labelPrepared = true;
-
-    if (g_state.drawHealthBar || g_state.drawArmorBar) {
-        if (!PrepareDetour(
-                healthTarget,
-                reinterpret_cast<const void*>(&HookHealthLoop),
-                g_state.originalHealthLoop,
-                0x10)) {
-            rollback(false);
-            return false;
-        }
-        healthPrepared = true;
-    }
-
     const MH_STATUS sc0 = MH_CreateHook(sendCommandTarget, reinterpret_cast<void*>(&SendCommandDetour),
         reinterpret_cast<void**>(&g_originalSendCommand));
     if (sc0 != MH_OK) {
-        rollback(false);
+        rollback();
         return false;
     }
     sendCommandPrepared = true;
     if (MH_QueueEnableHook(sendCommandTarget) != MH_OK) {
-        rollback(false);
+        rollback();
         return false;
     }
 
-    if (!chat_bubble::InstallLocalPlayerChatHook()) {
-        rollback(false);
-        return false;
+    if (bubbleHooksAvailable && !chat_bubble::InstallLocalPlayerChatHook()) {
+        degradeBubbleHooks();
     }
 
-    if (!chat_bubble::InstallStackHooks()) {
-        rollback(false);
-        return false;
+    if (bubbleHooksAvailable && !chat_bubble::InstallStackHooks()) {
+        degradeBubbleHooks();
     }
 
+    g_state.bubbleHooksAvailable.store(false, std::memory_order_release);
+    g_state.hooksOperational.store(false, std::memory_order_release);
+    chat_bubble::SetHooksOperational(false);
     if (MH_ApplyQueued() != MH_OK) {
-        rollback(true);
+        // ApplyQueued может частично включить очередь. Rollback проверяет все
+        // owned targets; любой неснятый detour остаётся только passthrough.
+        const RollbackResult result = rollback();
+        if (result.coreRemoved && result.bubblesRemoved) {
+            return false;
+        }
+        (void)result.residualPinned;
         return false;
     }
 
+    chat_bubble::SetHooksOperational(bubbleHooksAvailable);
+    g_state.bubbleHooksAvailable.store(bubbleHooksAvailable, std::memory_order_release);
+    // Общий флаг — последний release commit-point: SendCommand/render не увидят
+    // capability раньше, чем готовы все её внутренние dependency gates.
+    g_state.hooksOperational.store(true, std::memory_order_release);
     return true;
 }
 
