@@ -10,6 +10,7 @@
 
 #include "chat_bubble.h"
 #include "external/MinHook/include/MinHook.h"
+#include "player_tag_vitals.h"
 #include "render_loop_hook.h"
 
 static_assert(sizeof(void*) == 4, "tagOnPlayer.asi must be built for Win32.");
@@ -19,6 +20,10 @@ namespace {
 constexpr DWORD kGtaLoadStateAddress = 0x00C8D4C0;
 constexpr std::uintptr_t kTheCameraAddress = 0x00B6F028;
 constexpr unsigned int kHeadBoneId = 8;
+constexpr std::uint16_t kMaxPlayerSlots = 1004;
+constexpr std::uint32_t kNameTagsDrawDistanceOffset = 0x27;
+constexpr std::uint32_t kNameTagsLineOfSightOffset = 0x2F;
+constexpr std::uint32_t kNameTagsEnabledOffset = 0x38;
 constexpr D3DCOLOR kFallbackLabelColor = 0xFFFFFFFFu;
 
 constexpr char kConfigSection[] = "Settings";
@@ -73,17 +78,37 @@ struct GameCamera {
     GamePlaceable placeable;
 };
 
+struct SampCameraAim {
+    CVector front;
+    CVector source;
+};
+
+struct SampScriptCommand {
+    std::uint16_t opcode;
+    char argumentTypes[16];
+};
+
+constexpr SampScriptCommand kIsLineOfSightClear{0x06BD, "ffffffiiiii"};
+
 constexpr std::array<SampVersionInfo, 8> kSupportedVersions{{
     // chatBubbleDrawOffset — RVA CChatBubble::Draw (канон SAMP-API / rizin); chatBubbleLocalSkipJeRva — начало near-je
     // «пропуск слота», если флаг видимости бабла нулевой (в т.ч. локальный игрок); патч: 6×NOP поверх 0F 84 …
-    {0x31DF13, SampVersion::R1,    "R1",    0x0021A0F8, 0x0021A0B0, 0x00070D40, 0x0006FC30, 0x00065C60, 0x000686A0, 0x000686B0, 0x000686C0, 0x00068FD0, 0x00068670, 0x000689C0, 0x00068D67, 0x00068D6D, 0x00068DB6, 0x00001160, 0x00001A30, 0x00013CE0, 0x00003D90, 0x000A65A0, 0x000A6610, 0x000A6650, 0x000A8D70, 0x00000004, 0x00000000, 0x000057F0, 0x0021A0DC, 0x00063250, 0x00063310, 0x000633DA, 0x000633B7, 0x000633BF, 0x000633F4, 0x00063495, 0x00000000, 0x00000000, kChatBubblePoolTrampEcxJe8, 0x000D795C, 257, 0x0007119A, 0x0021A0F0, 0x00062EF0},
-    {0x3195DD, SampVersion::R2,    "R2",    0x0021A100, 0x0021A0B8, 0x00070DE0, 0x0006FCD0, 0x00065D30, 0x00068770, 0x00068780, 0x00068790, 0x000690A0, 0x00068740, 0x00068A90, 0x00068E37, 0x00068E3D, 0x00068E86, 0x00001170, 0x00001A40, 0x00013DA0, 0x00003DA0, 0x000A6770, 0x000A67E0, 0x000A6820, 0x000A8F40, 0x00000000, 0x00000000, 0x000058C0, 0x0021A0E4, 0x00063320, 0x000633E0, 0x000634AA, 0x00063481, 0x0006348C, 0x000634C3, 0x00063564, 0x00000000, 0x00000000, kChatBubblePoolTrampEcxLeaJe11, 0x000D796C, 257, 0x0007123A, 0x0021A0F8, 0x00062FC0},
-    {0x0CC490, SampVersion::R3,    "R3",    0x0026E8DC, 0x0026E890, 0x00074C30, 0x00073B20, 0x00069190, 0x0006C610, 0x0006C620, 0x0006C630, 0x0006CF40, 0x0006C5E0, 0x0006C930, 0x0006CCD7, 0x0006CCDD, 0x0006CD26, 0x00001160, 0x00001A30, 0x00016F00, 0x00003DA0, 0x000AB430, 0x000AB480, 0x000AB4C0, 0x000ADC00, 0x00002F1C, 0x00000000, 0x00005820, 0x0026E8C0, 0x000666A0, 0x00066760, 0x0006682C, 0x00066805, 0x0006680D, 0x00066846, 0x000668E7, 0x00000000, 0x00000000, kChatBubblePoolTrampEdxJe8, 0x000E9C3C, 257, 0x0007508A, 0x0026E8D4, 0x00066340},
-    {0x0CC4D0, SampVersion::R3_1,  "R3-1",  0x0026E8DC, 0x0026E890, 0x00074C30, 0x00073B20, 0x00069190, 0x0006C610, 0x0006C620, 0x0006C630, 0x0006CF40, 0x0006C5E0, 0x0006C930, 0x0006CCD7, 0x0006CCDD, 0x0006CD26, 0x00001160, 0x00001A30, 0x00016F00, 0x00003DA0, 0x000AB450, 0x000AB4C0, 0x000AB500, 0x000ADBF0, 0x00002F1C, 0x00000000, 0x00005820, 0x0026E8C0, 0x000666A0, 0x00066760, 0x0006682C, 0x00066805, 0x0006680D, 0x00066846, 0x000668E7, 0x00000000, 0x00000000, kChatBubblePoolTrampEdxJe8, 0x000E9C3C, 257, 0x0007508A, 0x0026E8D4, 0x00066340},
-    {0x0CBCB0, SampVersion::R4,    "R4",    0x0026EA0C, 0x0026E9C0, 0x00075360, 0x00074240, 0x000698C0, 0x0006CD40, 0x0006CD50, 0x0006CD60, 0x0006D670, 0x0006CD10, 0x0006D060, 0x0006D407, 0x0006D40D, 0x0006D456, 0x00001170, 0x00001A40, 0x00017570, 0x00003F10, 0x000ABCF0, 0x000ABD60, 0x000ABDA0, 0x000AE490, 0x0000000C, 0x00000104, 0x00005918, 0x0026E9F0, 0x00066DD0, 0x00066E90, 0x00066F60, 0x00066F31, 0x00066F3C, 0x00066F7C, 0x0006701D, 0x00000000, 0x00000000, kChatBubblePoolTrampEcxLeaJe11, 0x000E9C94, 257, 0x000757CA, 0x0026EA04, 0x00066A70},
-    {0x0CBCD0, SampVersion::R4_2,  "R4-2",  0x0026EA0C, 0x0026E9C0, 0x00075390, 0x00074270, 0x00069900, 0x0006CD80, 0x0006CD90, 0x0006CDA0, 0x0006D6B0, 0x0006CD50, 0x0006D0A0, 0x0006D447, 0x0006D44D, 0x0006D496, 0x00001170, 0x00001A40, 0x000175C0, 0x00003F20, 0x000ABD20, 0x000ABD90, 0x000ABDD0, 0x000AE4C0, 0x00000004, 0x00000104, 0x00005A10, 0x0026E9F0, 0x00066E10, 0x00066ED0, 0x00066FA0, 0x00066F6E, 0x00066F79, 0x00066FBC, 0x0006705D, 0x00000000, 0x00000000, kChatBubblePoolTrampEcxLeaJe11, 0x000E9C94, 257, 0x000757F9, 0x0026EA04, 0x00066AB0},
-    {0x0CBC90, SampVersion::R5_1,  "R5-1",  0x0026EB94, 0x0026EB48, 0x00075330, 0x00074210, 0x00069900, 0x0006CD80, 0x0006CD90, 0x0006CDA0, 0x0006D6B0, 0x0006CD50, 0x0006D0A0, 0x0006D447, 0x0006D44D, 0x0006D496, 0x00001170, 0x00001A40, 0x000175C0, 0x00003F20, 0x000ABCE0, 0x000ABD50, 0x000ABD90, 0x000AE480, 0x00000004, 0x00000104, 0x00005A10, 0x0026EB78, 0x00066E10, 0x00066ED0, 0x00066FA0, 0x00066F6E, 0x00066F79, 0x00066FBC, 0x0006705D, 0x00000000, 0x00000000, kChatBubblePoolTrampEcxLeaJe11, 0x000E9C94, 257, 0x00075799, 0x0026EB8C, 0x00066AB0},
-    {0x0FDB60, SampVersion::DL_R1, "DL-R1", 0x002ACA24, 0x002AC9D8, 0x00074DC0, 0x00073CB0, 0x00069340, 0x0006C7C0, 0x0006C7D0, 0x0006C7E0, 0x0006D0F0, 0x0006C790, 0x0006CAE0, 0x0006CE87, 0x0006CE8D, 0x0006CED6, 0x00001170, 0x00001A80, 0x000170D0, 0x00003E20, 0x000AB900, 0x000AB970, 0x000AB9B0, 0x000AE080, 0x00000000, 0x00000000, 0x00005860, 0x002ACA08, 0x00066890, 0x00066950, 0x00066A1A, 0x000669F1, 0x000669FC, 0x00066A33, 0x00066AD4, 0x00066A03, 0x00066A0A, kChatBubblePoolTrampEcxLeaJe11, 0x0011BCCC, 257, 0x0007521A, 0x002ACA1C, 0x00066530},
+    {0x31DF13, SampVersion::R1,    "R1",    0x0021A0F8, 0x0021A0B0, 0x00070D40, 0x0006FC30, 0x00065C60, 0x000686A0, 0x000686B0, 0x000686C0, 0x00068FD0, 0x00068670, 0x000689C0, 0x00068D67, 0x00068D6D, 0x00068DB6, 0x00001160, 0x00001A30, 0x00013CE0, 0x00003D90, 0x000A65A0, 0x000A6610, 0x000A6650, 0x000A8D70, 0x00000004, 0x00000000, 0x000057F0, 0x0021A0DC, 0x00063250, 0x00063310, 0x000633DA, 0x000633B7, 0x000633BF, 0x000633F4, 0x00063495, 0x00000000, 0x00000000, kChatBubblePoolTrampEcxJe8, 0x000D795C, 257, 0x0007119A, 0x0021A0F0, 0x00062EF0,
+        {0x3C5, 0xC, 0x146, 0x1AC, 0x9A7D0, 0x9AA10, 0xA8D20, 0xA6880, 0x1170, 0x1110, 0xB18B0, 0x9A150, 0x98320, 0xABCD0}},
+    {0x3195DD, SampVersion::R2,    "R2",    0x0021A100, 0x0021A0B8, 0x00070DE0, 0x0006FCD0, 0x00065D30, 0x00068770, 0x00068780, 0x00068790, 0x000690A0, 0x00068740, 0x00068A90, 0x00068E37, 0x00068E3D, 0x00068E86, 0x00001170, 0x00001A40, 0x00013DA0, 0x00003DA0, 0x000A6770, 0x000A67E0, 0x000A6820, 0x000A8F40, 0x00000000, 0x00000000, 0x000058C0, 0x0021A0E4, 0x00063320, 0x000633E0, 0x000634AA, 0x00063481, 0x0006348C, 0x000634C3, 0x00063564, 0x00000000, 0x00000000, kChatBubblePoolTrampEcxLeaJe11, 0x000D796C, 257, 0x0007123A, 0x0021A0F8, 0x00062FC0,
+        {0x3C1, 0xF4, 0x108, 0x1D0, 0x9A870, 0x9AAB0, 0xA8EF0, 0xA6A50, 0x1180, 0x1120, 0xB1A80, 0x9A1F0, 0x983C0, 0xABEA0}},
+    {0x0CC490, SampVersion::R3,    "R3",    0x0026E8DC, 0x0026E890, 0x00074C30, 0x00073B20, 0x00069190, 0x0006C610, 0x0006C620, 0x0006C630, 0x0006CF40, 0x0006C5E0, 0x0006C930, 0x0006CCD7, 0x0006CCDD, 0x0006CD26, 0x00001160, 0x00001A30, 0x00016F00, 0x00003DA0, 0x000AB430, 0x000AB480, 0x000AB4C0, 0x000ADC00, 0x00002F1C, 0x00000000, 0x00005820, 0x0026E8C0, 0x000666A0, 0x00066760, 0x0006682C, 0x00066805, 0x0006680D, 0x00066846, 0x000668E7, 0x00000000, 0x00000000, kChatBubblePoolTrampEdxJe8, 0x000E9C3C, 257, 0x0007508A, 0x0026E8D4, 0x00066340,
+        {0x3D5, 0xF4, 0x108, 0x1D0, 0x9EA80, 0x9ECC0, 0xADBB0, 0xAB6F0, 0x1170, 0x1110, 0xB7530, 0x9E400, 0x9C270, 0xB1A40}},
+    {0x0CC4D0, SampVersion::R3_1,  "R3-1",  0x0026E8DC, 0x0026E890, 0x00074C30, 0x00073B20, 0x00069190, 0x0006C610, 0x0006C620, 0x0006C630, 0x0006CF40, 0x0006C5E0, 0x0006C930, 0x0006CCD7, 0x0006CCDD, 0x0006CD26, 0x00001160, 0x00001A30, 0x00016F00, 0x00003DA0, 0x000AB450, 0x000AB4C0, 0x000AB500, 0x000ADBF0, 0x00002F1C, 0x00000000, 0x00005820, 0x0026E8C0, 0x000666A0, 0x00066760, 0x0006682C, 0x00066805, 0x0006680D, 0x00066846, 0x000668E7, 0x00000000, 0x00000000, kChatBubblePoolTrampEdxJe8, 0x000E9C3C, 257, 0x0007508A, 0x0026E8D4, 0x00066340,
+        {0x3D5, 0xF4, 0x108, 0x1D0, 0x9EA80, 0x9ECC0, 0xADBF0, 0xAB730, 0x1170, 0x1110, 0xB7570, 0x9E400, 0x9C270, 0xB1A80}},
+    {0x0CBCB0, SampVersion::R4,    "R4",    0x0026EA0C, 0x0026E9C0, 0x00075360, 0x00074240, 0x000698C0, 0x0006CD40, 0x0006CD50, 0x0006CD60, 0x0006D670, 0x0006CD10, 0x0006D060, 0x0006D407, 0x0006D40D, 0x0006D456, 0x00001170, 0x00001A40, 0x00017570, 0x00003F10, 0x000ABCF0, 0x000ABD60, 0x000ABDA0, 0x000AE490, 0x0000000C, 0x00000104, 0x00005918, 0x0026E9F0, 0x00066DD0, 0x00066E90, 0x00066F60, 0x00066F31, 0x00066F3C, 0x00066F7C, 0x0006701D, 0x00000000, 0x00000000, kChatBubblePoolTrampEcxLeaJe11, 0x000E9C94, 257, 0x000757CA, 0x0026EA04, 0x00066A70,
+        {0x3D5, 0xF0, 0x108, 0x1D0, 0x9F1C0, 0x9F400, 0xAE490, 0xABFD0, 0x1180, 0x1120, 0xB7E10, 0x9EB40, 0x9C9B0, 0xB2320}},
+    {0x0CBCD0, SampVersion::R4_2,  "R4-2",  0x0026EA0C, 0x0026E9C0, 0x00075390, 0x00074270, 0x00069900, 0x0006CD80, 0x0006CD90, 0x0006CDA0, 0x0006D6B0, 0x0006CD50, 0x0006D0A0, 0x0006D447, 0x0006D44D, 0x0006D496, 0x00001170, 0x00001A40, 0x000175C0, 0x00003F20, 0x000ABD20, 0x000ABD90, 0x000ABDD0, 0x000AE4C0, 0x00000004, 0x00000104, 0x00005A10, 0x0026E9F0, 0x00066E10, 0x00066ED0, 0x00066FA0, 0x00066F6E, 0x00066F79, 0x00066FBC, 0x0006705D, 0x00000000, 0x00000000, kChatBubblePoolTrampEcxLeaJe11, 0x000E9C94, 257, 0x000757F9, 0x0026EA04, 0x00066AB0,
+        {0x3D5, 0xF0, 0x108, 0x1D0, 0x9F1F0, 0x9F430, 0xAE4C0, 0xAC000, 0x1180, 0x1120, 0xB7E40, 0x9EB70, 0x9C9E0, 0xB2350}},
+    {0x0CBC90, SampVersion::R5_1,  "R5-1",  0x0026EB94, 0x0026EB48, 0x00075330, 0x00074210, 0x00069900, 0x0006CD80, 0x0006CD90, 0x0006CDA0, 0x0006D6B0, 0x0006CD50, 0x0006D0A0, 0x0006D447, 0x0006D44D, 0x0006D496, 0x00001170, 0x00001A40, 0x000175C0, 0x00003F20, 0x000ABCE0, 0x000ABD50, 0x000ABD90, 0x000AE480, 0x00000004, 0x00000104, 0x00005A10, 0x0026EB78, 0x00066E10, 0x00066ED0, 0x00066FA0, 0x00066F6E, 0x00066F79, 0x00066FBC, 0x0006705D, 0x00000000, 0x00000000, kChatBubblePoolTrampEcxLeaJe11, 0x000E9C94, 257, 0x00075799, 0x0026EB8C, 0x00066AB0,
+        {0x3D5, 0xF0, 0x108, 0x1D0, 0x9F190, 0x9F3D0, 0xAE480, 0xABFC0, 0x1180, 0x1120, 0xB7E00, 0x9EB10, 0x9C980, 0xB2310}},
+    {0x0FDB60, SampVersion::DL_R1, "DL-R1", 0x002ACA24, 0x002AC9D8, 0x00074DC0, 0x00073CB0, 0x00069340, 0x0006C7C0, 0x0006C7D0, 0x0006C7E0, 0x0006D0F0, 0x0006C790, 0x0006CAE0, 0x0006CE87, 0x0006CE8D, 0x0006CED6, 0x00001170, 0x00001A80, 0x000170D0, 0x00003E20, 0x000AB900, 0x000AB970, 0x000AB9B0, 0x000AE080, 0x00000000, 0x00000000, 0x00005860, 0x002ACA08, 0x00066890, 0x00066950, 0x00066A1A, 0x000669F1, 0x000669FC, 0x00066A33, 0x00066AD4, 0x00066A03, 0x00066A0A, kChatBubblePoolTrampEcxLeaJe11, 0x0011BCCC, 257, 0x0007521A, 0x002ACA1C, 0x00066530,
+        {0x3D5, 0xF4, 0x12C, 0x1D4, 0x9EFD0, 0x9F210, 0xAE080, 0xABBE0, 0x1180, 0x1120, 0xB7940, 0x9E950, 0x9C400, 0xB1F10}},
 }};
 
 using SendCommandFn = void(__thiscall*)(void*, const char*);
@@ -301,54 +326,20 @@ float CalculateDistance(const CVector& from, const CVector& to) {
     return std::sqrt((dx * dx) + (dy * dy) + (dz * dz));
 }
 
-std::uint16_t GetLocalPlayerId(void* playerPool) {
-    if (playerPool == nullptr || g_state.version == nullptr) {
-        return 0;
-    }
-
-    return *reinterpret_cast<const std::uint16_t*>(
-        reinterpret_cast<const std::uint8_t*>(playerPool) + g_state.version->localPlayerIdOffset);
+template <typename T>
+T ReadField(const void* object, std::uint32_t offset) {
+    T value;
+    std::memcpy(&value, static_cast<const std::uint8_t*>(object) + offset, sizeof(value));
+    return value;
 }
 
-struct LocalDrawContext {
-    void* playerTags = nullptr;
+struct LocalPlayer {
+    void* pool = nullptr;
     void* localPlayer = nullptr;
     void* ped = nullptr;
-    CVector headPosition{};
-    const char* name = nullptr;
-    std::uint16_t id = 0;
-    D3DCOLOR color = kFallbackLabelColor;
-    float health = 0.0f;
-    float armour = 0.0f;
-    float distanceToCamera = 0.0f;
 };
 
-enum LocalDrawFields : unsigned int {
-    kLocalDrawNone = 0,
-    kLocalDrawPlayerTags = 1u << 0u,
-    kLocalDrawName = 1u << 1u,
-    kLocalDrawColor = 1u << 2u,
-    kLocalDrawArmour = 1u << 3u,
-};
-
-bool BuildLocalDrawContext(LocalDrawContext& context, unsigned int fields) {
-    if (g_state.version == nullptr) {
-        return false;
-    }
-
-    void* const netGame = ReadGlobalObject<void>(g_state.version->refNetGameOffset);
-    if (netGame == nullptr) {
-        return false;
-    }
-
-    void* playerTags = nullptr;
-    if ((fields & kLocalDrawPlayerTags) != 0) {
-        playerTags = ReadGlobalObject<void>(g_state.version->refPlayerTagsOffset);
-        if (playerTags == nullptr) {
-            return false;
-        }
-    }
-
+bool ReadLocalPlayer(void* netGame, LocalPlayer& result) {
     void* const playerPool = CallThis<void*>(netGame, g_state.version->getPlayerPoolOffset);
     if (playerPool == nullptr) {
         return false;
@@ -359,79 +350,155 @@ bool BuildLocalDrawContext(LocalDrawContext& context, unsigned int fields) {
         return false;
     }
 
-    const std::uint16_t localId = GetLocalPlayerId(playerPool);
-
-    const char* localName = nullptr;
-    if ((fields & kLocalDrawName) != 0) {
-        localName = CallThis<const char*>(
-            playerPool, g_state.version->getNameByIdOffset, static_cast<unsigned int>(localId));
-        if (localName == nullptr || localName[0] == '\0') {
-            return false;
-        }
-    }
-
-    void* const ped = *reinterpret_cast<void**>(
-        reinterpret_cast<std::uint8_t*>(localPlayer) + g_state.version->localPedOffset);
+    void* const ped = ReadField<void*>(localPlayer, g_state.version->localPedOffset);
     if (ped == nullptr) {
         return false;
     }
 
-    if (!CallThis<BOOL>(ped, g_state.version->pedIsOnScreenOffset)) {
+    result = {playerPool, localPlayer, ped};
+    return true;
+}
+
+bool BuildLocalChatBubbleContext(chat_bubble::LocalPlayerContext& context) {
+    if (g_state.version == nullptr) {
         return false;
     }
 
-    const float health = CallThis<float>(ped, g_state.version->pedGetHealthOffset);
-    if (!(health > 0.0f)) {
+    void* const netGame = ReadGlobalObject<void>(g_state.version->refNetGameOffset);
+    LocalPlayer player{};
+    if (netGame == nullptr || !ReadLocalPlayer(netGame, player)
+        || !CallThis<BOOL>(player.ped, g_state.version->pedIsOnScreenOffset)
+        || !(CallThis<float>(player.ped, g_state.version->pedGetHealthOffset) > 0.0f)) {
         return false;
     }
 
     CVector headPosition{};
-    CallThis<void>(ped, g_state.version->pedGetBonePositionOffset, kHeadBoneId, &headPosition);
-
-    D3DCOLOR color = kFallbackLabelColor;
-    if ((fields & kLocalDrawColor) != 0) {
-        color = CallThis<D3DCOLOR>(localPlayer, g_state.version->getLocalPlayerColorArgbOffset);
-        if (color == 0) {
-            color = kFallbackLabelColor;
-        }
-    }
-
-    context.playerTags = playerTags;
-    context.localPlayer = localPlayer;
-    context.ped = ped;
-    context.headPosition = headPosition;
-    context.name = localName;
-    context.id = localId;
-    context.color = color;
-    context.health = health;
-    if ((fields & kLocalDrawArmour) != 0) {
-        context.armour = CallThis<float>(ped, g_state.version->pedGetArmourOffset);
-        if (context.armour < 0.0f) {
-            context.armour = 0.0f;
-        }
-    }
-    context.distanceToCamera = CalculateDistance(headPosition, GetCameraPosition());
-    if (!std::isfinite(context.distanceToCamera)) {
-        context.distanceToCamera = 0.0f;
-    }
-
+    CallThis<void>(
+        player.ped, g_state.version->pedGetBonePositionOffset, kHeadBoneId, &headPosition);
+    const float distance = CalculateDistance(headPosition, GetCameraPosition());
+    context.localPlayer = player.localPlayer;
+    context.id = ReadField<std::uint16_t>(player.pool, g_state.version->localPlayerIdOffset);
+    context.distanceToCamera = std::isfinite(distance) ? distance : 0.0f;
     return true;
 }
 
-chat_bubble::LocalPlayerContext ToChatBubbleContext(const LocalDrawContext& context) {
-    chat_bubble::LocalPlayerContext result{};
-    result.localPlayer = context.localPlayer;
-    result.id = context.id;
-    result.distanceToCamera = context.distanceToCamera;
-    return result;
-}
+struct LocalDrawContext {
+    LocalPlayer player{};
+    void* playerTags = nullptr;
+    CVector tagPosition{};
+    float distanceToCamera = 0.0f;
+    float health = 0.0f;
+    float armour = 0.0f;
+};
 
-bool BuildLocalChatBubbleContext(chat_bubble::LocalPlayerContext& context) {
-    LocalDrawContext drawContext{};
-    if (!BuildLocalDrawContext(drawContext, kLocalDrawNone)) {
+LocalDrawContext g_localDrawContext;
+bool g_localDrawContextReady = false;
+
+bool HasNameTagLineOfSight(const SampPlayerTagLayout& layout, const CVector& position) {
+    using GetAimFn = const SampCameraAim* (__cdecl*)();
+    const auto getAim = reinterpret_cast<GetAimFn>(g_state.sampBase + layout.getAimRva);
+    const SampCameraAim* const aim = getAim();
+    if (aim == nullptr) {
         return false;
     }
-    context = ToChatBubbleContext(drawContext);
+
+    using ScriptCommandFn = int (__cdecl*)(const SampScriptCommand*, ...);
+    const auto scriptCommand =
+        reinterpret_cast<ScriptCommandFn>(g_state.sampBase + layout.scriptCommandRva);
+    return scriptCommand(&kIsLineOfSightClear,
+        position.x, position.y, position.z, aim->source.x, aim->source.y, aim->source.z,
+        1, 0, 0, 1, 0) != 0;
+}
+
+bool TryGetRcTagPosition(
+    void* netGame, const LocalPlayer& player, const SampPlayerTagLayout& layout,
+    CVector& position) {
+    if (!ReadField<BOOL>(player.localPlayer, layout.localRcModeOffset)) {
+        return false;
+    }
+
+    void* const vehiclePool = CallThis<void*>(netGame, layout.getVehiclePoolRva);
+    if (vehiclePool == nullptr) {
+        return false;
+    }
+
+    const auto vehicleId = ReadField<std::uint16_t>(
+        player.localPlayer, layout.localActiveOffset + 2 * sizeof(BOOL));
+    void* const vehicle = CallThis<void*>(vehiclePool, layout.vehiclePoolGetRva, vehicleId);
+    if (vehicle == nullptr || !CallThis<BOOL>(vehicle, layout.vehicleIsRcRva)) {
+        return false;
+    }
+
+    GameMatrix matrix{};
+    CallThis<void>(vehicle, layout.entityGetMatrixRva, &matrix);
+    position = matrix.pos;
+    return true;
+}
+
+bool BuildLocalDrawContext(LocalDrawContext& context, bool drawBars) {
+    if (g_state.version == nullptr) {
+        return false;
+    }
+    const auto& version = *g_state.version;
+    const auto& layout = version.playerTag;
+    void* const netGame = ReadGlobalObject<void>(version.refNetGameOffset);
+    if (netGame == nullptr) {
+        return false;
+    }
+
+    const void* const settings = ReadField<void*>(netGame, layout.netGameSettingsOffset);
+    if (settings == nullptr || !ReadField<std::uint8_t>(settings, kNameTagsEnabledOffset)) {
+        return false;
+    }
+
+    LocalPlayer player{};
+    void* const playerTags = ReadGlobalObject<void>(version.refPlayerTagsOffset);
+    if (playerTags == nullptr || !ReadLocalPlayer(netGame, player)
+        || !ReadField<BOOL>(player.localPlayer, layout.localActiveOffset)
+        || ReadField<BOOL>(player.localPlayer, layout.localActiveOffset + sizeof(BOOL))
+        || ReadField<BOOL>(player.localPlayer, layout.localSpectatingOffset)) {
+        return false;
+    }
+
+    const float health = CallThis<float>(player.ped, version.pedGetHealthOffset);
+    if (!(health > 0.0f)) {
+        return false;
+    }
+
+    const float distance = CallThis<float>(player.ped, layout.entityGetDistanceToCameraRva);
+    if (!(distance <= ReadField<float>(settings, kNameTagsDrawDistanceOffset))) {
+        return false;
+    }
+
+    CVector tagPosition{};
+    const bool usesRcPosition = TryGetRcTagPosition(netGame, player, layout, tagPosition);
+    if (!usesRcPosition) {
+        if (!CallThis<BOOL>(player.ped, layout.entityDoesExistRva)) {
+            return false;
+        }
+        CallThis<void>(player.ped, layout.pedGetTagBonePositionRva, kHeadBoneId, &tagPosition);
+    }
+
+    if (ReadField<std::uint8_t>(settings, kNameTagsLineOfSightOffset)
+        && !HasNameTagLineOfSight(layout, tagPosition)) {
+        return false;
+    }
+
+    float reportedHealth = 0.0f;
+    float reportedArmour = 0.0f;
+    if (drawBars) {
+        const bool passenger = !usesRcPosition
+            && CallThis<BOOL>(player.ped, layout.pedIsPassengerRva) != FALSE;
+        if (g_state.drawHealthBar) {
+            reportedHealth = player_tag::ToReportedVital(health, passenger);
+        }
+        if (g_state.drawArmorBar) {
+            const float armour = CallThis<float>(player.ped, version.pedGetArmourOffset);
+            reportedArmour = player_tag::ToReportedVital(armour, passenger);
+        }
+    }
+
+    context = {player, playerTags, tagPosition, distance, reportedHealth, reportedArmour};
     return true;
 }
 
@@ -470,11 +537,9 @@ void __fastcall SendCommandDetour(void* thisPtr, void* /*edx*/, const char* text
 
     if (overlayRule != nullptr) {
         const char* rest = RestAfterFirstToken(text);
-        LocalDrawContext bubbleCtx{};
-        bool ctxOk = false;
-        if (g_state.bubbleHooksAvailable.load(std::memory_order_acquire)) {
-            ctxOk = BuildLocalDrawContext(bubbleCtx, kLocalDrawNone);
-        }
+        chat_bubble::LocalPlayerContext bubbleContext{};
+        const bool ctxOk = g_state.bubbleHooksAvailable.load(std::memory_order_acquire)
+            && BuildLocalChatBubbleContext(bubbleContext);
 
         // Сначала штатный `SendCommand`, иначе SA:MP снова кладёт бабл (напр. /me с цветом по умолчанию)
         // в тот же слот и перезаписывает наш `Add` с `ColorN`.
@@ -485,7 +550,6 @@ void __fastcall SendCommandDetour(void* thisPtr, void* /*edx*/, const char* text
         }
 
         if (ctxOk) {
-            const chat_bubble::LocalPlayerContext bubbleContext = ToChatBubbleContext(bubbleCtx);
             if (*rest == '\0') {
                 chat_bubble::PushLocalPlayerBubble(bubbleContext, "", overlayRule->color, 1);
             } else {
@@ -504,39 +568,39 @@ void __fastcall SendCommandDetour(void* thisPtr, void* /*edx*/, const char* text
     }
 }
 
-void DrawLocalLabel() {
-    LocalDrawContext context{};
-    if (!BuildLocalDrawContext(
-            context, kLocalDrawPlayerTags | kLocalDrawName | kLocalDrawColor)) {
+void DrawLocalLabel(const LocalDrawContext& context) {
+    const auto& version = *g_state.version;
+    const auto id = ReadField<std::uint16_t>(context.player.pool, version.localPlayerIdOffset);
+    if (id >= kMaxPlayerSlots) {
         return;
     }
 
-    char text[320] = {};
-    _snprintf_s(text, _TRUNCATE, "%s (%u)", context.name, static_cast<unsigned int>(context.id));
+    const auto* const name =
+        CallThis<const char*>(context.player.pool, version.getNameByIdOffset, id);
+    if (name == nullptr || name[0] == '\0') {
+        return;
+    }
 
-    CallThis<void>(context.playerTags, g_state.version->beginLabelOffset);
+    char text[320];
+    _snprintf_s(text, _TRUNCATE, "%s (%u)", name, static_cast<unsigned int>(id));
+    const auto color =
+        CallThis<D3DCOLOR>(context.player.localPlayer, version.getLocalPlayerColorArgbOffset);
+
+    CallThis<void>(context.playerTags, version.beginLabelOffset);
     CallThis<void>(
         context.playerTags,
-        g_state.version->drawLabelOffset,
-        &context.headPosition,
+        version.drawLabelOffset,
+        &context.tagPosition,
         text,
-        context.color,
+        color,
         context.distanceToCamera,
-        false,
+        false,  // The client has no remote timeout status for its own player.
         0);
-    CallThis<void>(context.playerTags, g_state.version->endLabelOffset);
+    CallThis<void>(context.playerTags, version.endLabelOffset);
 }
 
-void DrawLocalHealthBar() {
-    if (!g_state.drawHealthBar && !g_state.drawArmorBar) {
-        return;
-    }
-
-    LocalDrawContext context{};
-    const unsigned int fields = g_state.drawArmorBar
-        ? kLocalDrawPlayerTags | kLocalDrawArmour
-        : kLocalDrawPlayerTags;
-    if (!BuildLocalDrawContext(context, fields)) {
+void DrawLocalHealthBar(const LocalDrawContext& context) {
+    if (!g_state.drawHealthBar && context.armour == 0.0f) {
         return;
     }
 
@@ -545,26 +609,44 @@ void DrawLocalHealthBar() {
     CallThis<void>(
         context.playerTags,
         g_state.version->drawHealthBarOffset,
-        &context.headPosition,
+        &context.tagPosition,
         context.health,
-        g_state.drawArmorBar ? context.armour : 0.0f,
+        context.armour,
         context.distanceToCamera);
     g_skipLocalHealthBarHp = 0;
     CallThis<void>(context.playerTags, g_state.version->endHealthBarOffset);
 }
 
 extern "C" void __cdecl DrawLocalHealthPost() {
-    if (g_state.hooksOperational.load(std::memory_order_acquire) && g_state.renderEnabled) {
-        DrawLocalHealthBar();
+    g_localDrawContextReady = g_state.hooksOperational.load(std::memory_order_acquire)
+        && g_state.renderEnabled && BuildLocalDrawContext(g_localDrawContext, true);
+    if (g_localDrawContextReady) {
+        DrawLocalHealthBar(g_localDrawContext);
     }
 }
 
 extern "C" void __cdecl DrawLocalLabelPost() {
-    if (g_state.hooksOperational.load(std::memory_order_acquire) && g_state.renderEnabled) {
-        if (g_renderLoopCallsSuppressed) {
-            DrawLocalHealthBar();
+    if (!g_state.hooksOperational.load(std::memory_order_acquire) || !g_state.renderEnabled) {
+        g_localDrawContextReady = false;
+        return;
+    }
+
+    const bool drawBars = g_state.drawHealthBar || g_state.drawArmorBar;
+    if (!g_renderLoopCallsSuppressed && drawBars) {
+        // The native label call between the two hooks keeps their draw order.
+        if (g_localDrawContextReady) {
+            g_localDrawContextReady = false;
+            DrawLocalLabel(g_localDrawContext);
         }
-        DrawLocalLabel();
+        return;
+    }
+
+    LocalDrawContext context{};
+    if (BuildLocalDrawContext(context, drawBars)) {
+        if (drawBars) {
+            DrawLocalHealthBar(context);
+        }
+        DrawLocalLabel(context);
     }
 }
 

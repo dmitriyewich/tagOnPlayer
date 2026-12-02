@@ -23,6 +23,24 @@ constexpr std::uint8_t kChatBubblePoolTrampEdxJe8 = 2;
 // R2/R4/R4-2/R5-1/DL-R1: test ecx + lea eax,[edi+edx*4] + near-je, 11-byte patch.
 constexpr std::uint8_t kChatBubblePoolTrampEcxLeaJe11 = 3;
 
+struct SampPlayerTagLayout {
+    std::uint32_t netGameSettingsOffset;
+    // BOOL active, BOOL wasted, then the current vehicle ID (uint16).
+    std::uint32_t localActiveOffset;
+    std::uint32_t localSpectatingOffset;
+    std::uint32_t localRcModeOffset;
+    std::uint32_t entityGetDistanceToCameraRva;
+    std::uint32_t entityDoesExistRva;
+    std::uint32_t pedGetTagBonePositionRva;
+    std::uint32_t pedIsPassengerRva;
+    std::uint32_t getVehiclePoolRva;
+    std::uint32_t vehiclePoolGetRva;
+    std::uint32_t vehicleIsRcRva;
+    std::uint32_t entityGetMatrixRva;
+    std::uint32_t getAimRva;
+    std::uint32_t scriptCommandRva;
+};
+
 struct SampVersionInfo {
     std::uint32_t entryPointRva;
     SampVersion version;
@@ -76,4 +94,5 @@ struct SampVersionInfo {
     std::uint32_t renderLoopPostRva;
     std::uint32_t renderLoopFollowingObjectRva;
     std::uint32_t renderLoopFollowingCallRva;
+    SampPlayerTagLayout playerTag;
 };
