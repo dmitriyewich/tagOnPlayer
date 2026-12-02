@@ -17,8 +17,6 @@ on:
 env:
   BUILD_CONFIGURATION: Release
   BUILD_PLATFORM: Win32
-  # В vcxproj по умолчанию v145, образ windows-2025 использует v143.
-  BUILD_TOOLSET: v143
   BUILD_ARTIFACT: tagOnPlayer-Release-Win32
 
 permissions:
@@ -37,8 +35,6 @@ jobs:
 
       - name: Setup MSBuild
         uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3
-        with:
-          vs-version: '[17.0,18.0)'
 
       - name: Verify vendored MinHook
         shell: pwsh
@@ -61,8 +57,7 @@ jobs:
         run: |
           msbuild tagOnPlayer.sln /m `
             /p:Configuration=$env:BUILD_CONFIGURATION `
-            /p:Platform=$env:BUILD_PLATFORM `
-            /p:PlatformToolset=$env:BUILD_TOOLSET
+            /p:Platform=$env:BUILD_PLATFORM
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

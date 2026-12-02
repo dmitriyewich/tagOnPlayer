@@ -188,7 +188,7 @@ BubbleTemplate1=[c][a]*[d][b]
 - Артефакт: **`build\Release\Win32\tagOnPlayer.asi`**.
 - Release использует статический CRT (`/MT`). Оптимизация по размеру (`/Os`) применяется к MinHook, установке хуков и чтению INI. Для кода отрисовки приоритетна скорость (`/O2 /Ot`).
 
-GitHub Actions собирает **`Release|Win32`** с toolset **`v143`** и сохраняет **`tagOnPlayer.asi`** в артефактах прогона. При публикации релиза workflow собирает коммит тега и прикрепляет **`tagOnPlayer.asi`** в **Assets**. [Workflow сборки](.github/workflows/build-release-win32.yml)
+GitHub Actions собирает **`Release|Win32`** с тем же toolset **`v145`** и сохраняет **`tagOnPlayer.asi`** в артефактах прогона. При публикации релиза workflow собирает коммит тега и прикрепляет **`tagOnPlayer.asi`** в **Assets**. [Workflow сборки](.github/workflows/build-release-win32.yml)
 
 ---
 
