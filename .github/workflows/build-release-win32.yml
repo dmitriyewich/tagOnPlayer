@@ -17,22 +17,28 @@ on:
 env:
   BUILD_CONFIGURATION: Release
   BUILD_PLATFORM: Win32
-  # В vcxproj по умолчанию v145; на windows-latest обычно доступен v143 — override для CI.
+  # В vcxproj по умолчанию v145, образ windows-2025 использует v143.
   BUILD_TOOLSET: v143
+  BUILD_ARTIFACT: tagOnPlayer-Release-Win32
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
-    runs-on: windows-latest
+    runs-on: windows-2025
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
       - name: Setup MSBuild
-        uses: microsoft/setup-msbuild@v2
+        uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3
+        with:
+          vs-version: '[17.0,18.0)'
 
       - name: Verify vendored MinHook
         shell: pwsh
@@ -58,16 +64,34 @@ jobs:
             /p:Platform=$env:BUILD_PLATFORM `
             /p:PlatformToolset=$env:BUILD_TOOLSET
 
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: tagOnPlayer-Release-Win32
+          name: ${{ env.BUILD_ARTIFACT }}
           path: build/Release/Win32/tagOnPlayer.asi
           if-no-files-found: error
+          overwrite: true
           retention-days: 30
 
-      - name: Upload release asset
-        if: github.event_name == 'release'
-        uses: softprops/action-gh-release@v2
+  publish_release:
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: tagOnPlayer-release-${{ github.event.release.tag_name }}
+      cancel-in-progress: false
+
+    steps:
+      - name: Download workflow artifact
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          files: build/Release/Win32/tagOnPlayer.asi
+          name: ${{ env.BUILD_ARTIFACT }}
+          path: release
+
+      - name: Upload release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload --repo "$GITHUB_REPOSITORY" --clobber -- "$RELEASE_TAG" release/tagOnPlayer.asi
