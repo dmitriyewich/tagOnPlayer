@@ -6,10 +6,12 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 #include "chat_bubble.h"
 #include "external/MinHook/include/MinHook.h"
+#include "text_format.h"
 
 namespace {
 
@@ -178,26 +180,24 @@ void QueueSlotSnapshot(const BubbleSlot& fresh, unsigned int playerId, DWORD now
         }
     }
 
-    dst->slot = fresh;
-    dst->addedTick = now;
-    std::sort(queue.begin(), queue.end(), [](const QueuedBubble& a, const QueuedBubble& b) {
-        return a.addedTick > b.addedTick;
-    });
-}
-
-// k-й живой бабл игрока в порядке «новейшие вперёд» (0 = новейший). nullptr — нет.
-const BubbleSlot* NthAlive(const std::vector<QueuedBubble>& queue, unsigned int level, DWORD now) {
-    unsigned int index = 0;
-    for (const QueuedBubble& entry : queue) {
-        if (!IsAlive(entry, now)) {
-            continue;
-        }
-        if (index == level) {
-            return &entry.slot;
-        }
-        ++index;
+    // После замены слота только он может нарушать порядок. При равной
+    // метке сохраняем исходный порядок; после переполнения GetTickCount
+    // слот может сдвинуться и в сторону более старых записей.
+    QueuedBubble* insertion = dst;
+    while (insertion != queue.data() && insertion[-1].addedTick < now) {
+        --insertion;
     }
-    return nullptr;
+    if (insertion != dst) {
+        std::move_backward(insertion, dst, dst + 1);
+    } else {
+        const auto* const end = queue.data() + queue.size();
+        while (insertion + 1 != end && insertion[1].addedTick > now) {
+            ++insertion;
+        }
+        std::move(dst + 1, insertion + 1, dst);
+    }
+    insertion->slot = fresh;
+    insertion->addedTick = now;
 }
 
 // Число строк бабла с учётом переноса по ширине слота SA:MP.
@@ -209,64 +209,74 @@ int BubbleLineCount(const char* text) {
     return lines > 0 ? lines : 1;
 }
 
-// Склейка живых баблов игрока в один многострочный текст: старые сверху, новый
-// снизу (родной шрифт кладёт первую строку наверх). Цвет строки переносим через
-// {RRGGBB} (m_color = 0xFFRRGGBB). При переполнении 256 байт отбрасываем старейшие.
-// Возвращает число вошедших баблов.
-int BuildCombined(const std::vector<QueuedBubble>& queue, DWORD now, char (&out)[256]) {
-    char lines[chat_bubble::kMaxStackedBubblesHardMax][chat_bubble::kLineMax + 8u];
-    int lineLen[chat_bubble::kMaxStackedBubblesHardMax] = {};
-    int count = 0;  // новейшие вперёд
+constexpr std::size_t kColorEmbedLength = 8;
+constexpr std::size_t kCombinedTextCapacity = sizeof(BubbleSlot::m_szText) - 1;
 
+std::size_t StackTextLength(const BubbleSlot& slot) {
+    return strnlen(slot.m_szText, sizeof(slot.m_szText) - 1);
+}
+
+bool CanStack(const std::vector<QueuedBubble>& queue, DWORD now) {
+    const BubbleSlot* first = nullptr;
     for (const QueuedBubble& entry : queue) {
-        if (count >= static_cast<int>(chat_bubble::kMaxStackedBubblesHardMax)) {
-            break;
-        }
         if (!IsAlive(entry, now)) {
             continue;
         }
-        const int written = std::snprintf(
-            lines[count], sizeof(lines[count]), "{%06X}%s",
-            entry.slot.m_color & 0x00FFFFFFu, entry.slot.m_szText);
-        if (written <= 0) {
+        if (first != nullptr) {
+            constexpr auto kTwoLineTextCapacity = kCombinedTextCapacity - 2 * kColorEmbedLength - 1;
+            return StackTextLength(*first) + StackTextLength(entry.slot) <= kTwoLineTextCapacity;
+        }
+        first = &entry.slot;
+    }
+    return false;
+}
+
+struct StackLine {
+    const BubbleSlot* slot;
+    std::size_t textLength;
+};
+
+// Оставляем самые новые живые записи, которые помещаются вместе с цветом и
+// переносом. Если не помещается даже новейшая, усекаем её. Пишем от старых к новым.
+unsigned int BuildCombined(
+    const std::vector<QueuedBubble>& queue, DWORD now, char (&out)[256],
+    const BubbleSlot*& newest) {
+    StackLine lines[chat_bubble::kMaxStackedBubblesHardMax];
+    unsigned int count = 0;
+    std::size_t budget = kCombinedTextCapacity;
+    for (const QueuedBubble& entry : queue) {
+        if (!IsAlive(entry, now)) {
             continue;
         }
-        lineLen[count] = (std::min)(written, static_cast<int>(sizeof(lines[count]) - 1));
-        ++count;
-    }
 
-    if (count == 0) {
-        out[0] = '\0';
-        return 0;
-    }
-
-    int budget = static_cast<int>(sizeof(out) - 1);
-    int keep = 0;  // сколько новейших баблов помещается
-    for (int i = 0; i < count; ++i) {
-        const int need = lineLen[i] + (i > 0 ? 1 : 0);
-        if (budget - need < 0) {
+        const auto textLength = StackTextLength(entry.slot);
+        const std::size_t overhead = kColorEmbedLength + (count != 0 ? 1u : 0u);
+        if (count != 0 && overhead + textLength > budget) {
             break;
         }
-        budget -= need;
-        ++keep;
-    }
-    if (keep == 0) {
-        keep = 1;
-    }
 
-    int pos = 0;
-    for (int i = keep - 1; i >= 0; --i) {  // от старейшего вошедшего к новейшему
-        if (pos > 0 && pos < static_cast<int>(sizeof(out) - 1)) {
-            out[pos++] = '\n';
-        }
-        const int copy = (std::min)(lineLen[i], static_cast<int>(sizeof(out) - 1) - pos);
-        if (copy > 0) {
-            std::memcpy(out + pos, lines[i], static_cast<size_t>(copy));
-            pos += copy;
+        const std::size_t fit = (std::min)(textLength, budget - overhead);
+        lines[count++] = {&entry.slot, fit};
+        budget -= fit + overhead;
+        if (count == chat_bubble::kMaxStackedBubblesHardMax || budget <= kColorEmbedLength) {
+            break;
         }
     }
-    out[pos] = '\0';
-    return keep;
+    newest = count != 0 ? lines[0].slot : nullptr;
+
+    char* pos = out;
+    for (unsigned int i = count; i > 0; --i) {
+        const auto& line = lines[i - 1];
+        text_format::FormatColorEmbed(pos, line.slot->m_color);
+        pos += kColorEmbedLength;
+        std::memcpy(pos, line.slot->m_szText, line.textLength);
+        pos += line.textLength;
+        if (i > 1) {
+            *pos++ = '\n';
+        }
+    }
+    *pos = '\0';
+    return count;
 }
 
 // Стек игрока рисуем ОДНИМ многострочным баблом — межстрочные интервалы и перенос
@@ -284,18 +294,7 @@ void DrawStacked(void* chatBubble) {
     if (heightGlobal != nullptr) {
         for (unsigned int id = 0; id < kMaxPlayerSlots; ++id) {
             const auto& queue = g_stackedBubbles[id];
-            unsigned int alive = 0;
-            for (const QueuedBubble& entry : queue) {
-                if (IsAlive(entry, now) && ++alive >= 2) {
-                    break;
-                }
-            }
-            if (alive < 2) {
-                continue;
-            }
-
-            char probe[256] = {};
-            if (BuildCombined(queue, now, probe) >= 2) {
+            if (CanStack(queue, now)) {
                 stacked[stackedCount++] = id;
             }
         }
@@ -325,13 +324,9 @@ void DrawStacked(void* chatBubble) {
     for (std::size_t i = 0; i < stackedCount; ++i) {
         const unsigned int id = stacked[i];
         const auto& queue = g_stackedBubbles[id];
-        const BubbleSlot* const newest = NthAlive(queue, 0, now);
-        if (newest == nullptr) {
-            continue;
-        }
-
+        const BubbleSlot* newest = nullptr;
         char combined[256];
-        if (BuildCombined(queue, now, combined) < 2) {
+        if (BuildCombined(queue, now, combined, newest) < 2) {
             continue;
         }
 

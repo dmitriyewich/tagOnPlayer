@@ -8,6 +8,7 @@
 
 #include "chat_bubble.h"
 #include "external/MinHook/include/MinHook.h"
+#include "text_format.h"
 
 extern "C" void ChatBubbleRemoteChainLoadGuardTrampoline();
 extern "C" void ChatBubbleRemoteChainPedGuardTrampoline();
@@ -200,27 +201,6 @@ bool PackD3dRrggbbaaFromRrggbbaa8(const char* digits, D3DCOLOR* outColor) {
     return true;
 }
 
-char HexDigitUpper(std::uint8_t nibble) {
-    nibble &= 0x0Fu;
-    return static_cast<char>(nibble < 10 ? ('0' + nibble) : ('A' + (nibble - 10)));
-}
-
-void FormatCanonicalColorEmbedInto(char embed[9], D3DCOLOR rrggbbaa) {
-    const std::uint32_t u = static_cast<std::uint32_t>(rrggbbaa);
-    const std::uint8_t r = static_cast<std::uint8_t>((u >> 24) & 0xFFu);
-    const std::uint8_t g = static_cast<std::uint8_t>((u >> 16) & 0xFFu);
-    const std::uint8_t b = static_cast<std::uint8_t>((u >> 8) & 0xFFu);
-    embed[0] = '{';
-    embed[1] = HexDigitUpper(static_cast<std::uint8_t>(r >> 4));
-    embed[2] = HexDigitUpper(r);
-    embed[3] = HexDigitUpper(static_cast<std::uint8_t>(g >> 4));
-    embed[4] = HexDigitUpper(g);
-    embed[5] = HexDigitUpper(static_cast<std::uint8_t>(b >> 4));
-    embed[6] = HexDigitUpper(b);
-    embed[7] = '}';
-    embed[8] = '\0';
-}
-
 bool AppendCStringTrunc(char* out, std::size_t cap, std::size_t& used, const char* s) {
     if (out == nullptr || cap == 0 || s == nullptr) {
         return false;
@@ -257,7 +237,7 @@ bool AppendColorEmbed(
     }
 
     char embed[9] = {};
-    FormatCanonicalColorEmbedInto(embed, canonicalArgb);
+    text_format::FormatColorEmbed(embed, canonicalArgb >> 8);
     if (maxLinePx > 0 && MeasureEnsure() && ColorEmbedSplitsMidLine(maxLinePx, linePx, embed)) {
         if (!AppendChar(out, cap, used, '\n')) {
             return false;
@@ -337,6 +317,11 @@ bool LikelyHeapDataPointer(const void* p) {
     const auto u = reinterpret_cast<std::uintptr_t>(p);
     return u >= 0x00010000u && u <= 0x7FFEFFFFu;
 }
+
+// Проверка точек и подготовка хуков выполняются при запуске.
+#ifdef NDEBUG
+#pragma optimize("s", on)
+#endif
 
 bool IsNearJeTo(const void* address, const void* expectedTarget) {
     const auto* bytes = static_cast<const std::uint8_t*>(address);
@@ -498,6 +483,10 @@ bool RemoveTrackedHook(void*& target) {
     target = nullptr;
     return true;
 }
+
+#ifdef NDEBUG
+#pragma optimize("", on)
+#endif
 
 }  // namespace
 
@@ -1124,6 +1113,10 @@ void BuildOverlayText(char* out, std::size_t cap, const OverlayCommandRule& rule
     }
 }
 
+#ifdef NDEBUG
+#pragma optimize("s", on)
+#endif
+
 bool WantLocalDrawPatches(bool mirrorOwnChatBubble, unsigned int overlayRuleCount, bool stackChatBubbles) {
     return mirrorOwnChatBubble || overlayRuleCount > 0 || stackChatBubbles;
 }
@@ -1237,6 +1230,10 @@ bool RollbackLocalPlayerChatHook() {
     }
     return removed;
 }
+
+#ifdef NDEBUG
+#pragma optimize("", on)
+#endif
 
 void PushLocalPlayerBubble(
     const LocalPlayerContext& context,

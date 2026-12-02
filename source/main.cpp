@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -12,6 +13,7 @@
 #include "external/MinHook/include/MinHook.h"
 #include "player_tag_vitals.h"
 #include "render_loop_hook.h"
+#include "text_format.h"
 
 static_assert(sizeof(void*) == 4, "tagOnPlayer.asi must be built for Win32.");
 
@@ -207,6 +209,11 @@ const char* RestAfterFirstToken(const char* line) {
     return SkipSpaces(p);
 }
 
+// Этот блок выполняется при установке хуков.
+#ifdef NDEBUG
+#pragma optimize("s", on)
+#endif
+
 bool PrepareHealthBarHpGate() {
     if (g_state.drawHealthBar || !g_state.drawArmorBar) {
         return true;
@@ -295,6 +302,10 @@ const SampVersionInfo* DetectSampVersion(HMODULE sampModule) {
     }
     return nullptr;
 }
+
+#ifdef NDEBUG
+#pragma optimize("", on)
+#endif
 
 template <typename T>
 T* ReadGlobalObject(std::uint32_t offset) {
@@ -582,7 +593,7 @@ void DrawLocalLabel(const LocalDrawContext& context) {
     }
 
     char text[320];
-    _snprintf_s(text, _TRUNCATE, "%s (%u)", name, static_cast<unsigned int>(id));
+    text_format::FormatPlayerLabel(text, name, id);
     const auto color =
         CallThis<D3DCOLOR>(context.player.localPlayer, version.getLocalPlayerColorArgbOffset);
 
@@ -671,6 +682,11 @@ extern "C" __declspec(naked) void RenderLoopLabelPostTrampoline() {
         jmp dword ptr [g_originalRenderLoopLabelPost]
     }
 }
+
+// Установка хуков и чтение INI выполняются при запуске.
+#ifdef NDEBUG
+#pragma optimize("s", on)
+#endif
 
 bool DisableAndRemoveHook(void* target) {
     if (target == nullptr) {
@@ -939,6 +955,12 @@ bool InstallHooks() {
     return true;
 }
 
+void FormatOverlayKey(char (&out)[32], const char* prefix, unsigned int index) {
+    const std::size_t length = std::strlen(prefix);
+    std::memcpy(out, prefix, length);
+    *std::to_chars(out + length, out + sizeof(out) - 1, index).ptr = '\0';
+}
+
 void LoadOverlayCommands(const char* iniPath) {
     g_state.overlayRuleCount = 0;
     g_state.overlayRules = {};
@@ -953,18 +975,18 @@ void LoadOverlayCommands(const char* iniPath) {
     }
 
     for (unsigned int i = 1; i <= n; ++i) {
-        char keyCmd[24] = {};
-        char keyColor[24] = {};
-        char keyFwd[24] = {};
-        char keyTpl[32] = {};
-        char keySplit[32] = {};
-        char keyAccent[32] = {};
-        _snprintf_s(keyCmd, _TRUNCATE, "Cmd%u", i);
-        _snprintf_s(keyColor, _TRUNCATE, "Color%u", i);
-        _snprintf_s(keyFwd, _TRUNCATE, "Forward%u", i);
-        _snprintf_s(keyTpl, _TRUNCATE, "BubbleTemplate%u", i);
-        _snprintf_s(keySplit, _TRUNCATE, "BubbleSplit%u", i);
-        _snprintf_s(keyAccent, _TRUNCATE, "AccentColor%u", i);
+        char keyCmd[32];
+        char keyColor[32];
+        char keyFwd[32];
+        char keyTpl[32];
+        char keySplit[32];
+        char keyAccent[32];
+        FormatOverlayKey(keyCmd, "Cmd", i);
+        FormatOverlayKey(keyColor, "Color", i);
+        FormatOverlayKey(keyFwd, "Forward", i);
+        FormatOverlayKey(keyTpl, "BubbleTemplate", i);
+        FormatOverlayKey(keySplit, "BubbleSplit", i);
+        FormatOverlayKey(keyAccent, "AccentColor", i);
 
         chat_bubble::OverlayCommandRule rule{};
         GetPrivateProfileStringA(kOverlaySection, keyCmd, "", rule.cmd, static_cast<DWORD>(sizeof(rule.cmd)), iniPath);
@@ -1131,6 +1153,12 @@ void RefreshOverlayBubbleLinePxAfterVersionDetect() {
         g_tagOnPlayerIniPath, static_cast<int>(g_state.version->sampBubbleDrawTextLinePx));
 }
 
+void WriteIntegerSetting(const char* key, int value, const char* iniPath) {
+    char text[12];
+    *std::to_chars(text, text + sizeof(text) - 1, value).ptr = '\0';
+    WritePrivateProfileStringA(kConfigSection, key, text, iniPath);
+}
+
 bool LoadConfig() {
     g_tagOnPlayerIniPath[0] = '\0';
     char modulePath[MAX_PATH] = {};
@@ -1233,46 +1261,25 @@ bool LoadConfig() {
     LoadOverlayCommands(iniPath);
 
     WritePrivateProfileStringA(kConfigSection, kConfigKeyCommand, g_state.toggleCommand, iniPath);
-    char enabledStr[4] = {};
-    _snprintf_s(enabledStr, _TRUNCATE, "%d", g_state.renderEnabled ? 1 : 0);
-    WritePrivateProfileStringA(kConfigSection, kConfigKeyEnabled, enabledStr, iniPath);
-    char drawHealthBarStr[4] = {};
-    _snprintf_s(drawHealthBarStr, _TRUNCATE, "%d", g_state.drawHealthBar ? 1 : 0);
-    WritePrivateProfileStringA(kConfigSection, kConfigKeyDrawHealthBar, drawHealthBarStr, iniPath);
-    char drawArmorBarStr[4] = {};
-    _snprintf_s(drawArmorBarStr, _TRUNCATE, "%d", g_state.drawArmorBar ? 1 : 0);
-    WritePrivateProfileStringA(kConfigSection, kConfigKeyDrawArmorBar, drawArmorBarStr, iniPath);
-    char mirrorStr[4] = {};
-    _snprintf_s(mirrorStr, _TRUNCATE, "%d", g_state.mirrorOwnChatBubble ? 1 : 0);
-    WritePrivateProfileStringA(kConfigSection, kConfigKeyMirrorOwnChatBubble, mirrorStr, iniPath);
-    char lifeStr[16] = {};
-    _snprintf_s(lifeStr, _TRUNCATE, "%d", g_state.chatBubbleLifeMs);
-    WritePrivateProfileStringA(kConfigSection, kConfigKeyChatBubbleLifeMs, lifeStr, iniPath);
-    char ownColorStr[20] = {};
-    const D3DCOLOR oc = g_state.ownChatBubbleColor;
-    const unsigned r = static_cast<unsigned>((oc >> 24) & 0xFFu);
-    const unsigned g = static_cast<unsigned>((oc >> 16) & 0xFFu);
-    const unsigned b = static_cast<unsigned>((oc >> 8) & 0xFFu);
-    const unsigned a = static_cast<unsigned>(oc & 0xFFu);
-    if (a != 0xFFu) {
-        _snprintf_s(ownColorStr, _TRUNCATE, "{%02X%02X%02X%02X}", r, g, b, a);
-    } else {
-        _snprintf_s(ownColorStr, _TRUNCATE, "{%02X%02X%02X}", r, g, b);
-    }
-    WritePrivateProfileStringA(kConfigSection, kConfigKeyOwnChatBubbleColor, ownColorStr, iniPath);
-    char linePxStr[16] = {};
-    _snprintf_s(linePxStr, _TRUNCATE, "%d", g_state.overlayBubbleLinePx);
-    WritePrivateProfileStringA(kConfigSection, kConfigKeyOverlayBubbleLinePx, linePxStr, iniPath);
-    char stackStr[4] = {};
-    _snprintf_s(stackStr, _TRUNCATE, "%d", g_state.stackChatBubbles ? 1 : 0);
-    WritePrivateProfileStringA(kConfigSection, kConfigKeyStackChatBubbles, stackStr, iniPath);
-    char stackMaxStr[8] = {};
-    _snprintf_s(stackMaxStr, _TRUNCATE, "%d", g_state.stackedChatBubbleMax);
-    WritePrivateProfileStringA(kConfigSection, kConfigKeyStackedChatBubbleMax, stackMaxStr, iniPath);
-    char stackMarginStr[8] = {};
-    _snprintf_s(stackMarginStr, _TRUNCATE, "%d", g_state.stackedChatBubbleMarginPx);
     WritePrivateProfileStringA(
-        kConfigSection, kConfigKeyStackedChatBubbleMarginPx, stackMarginStr, iniPath);
+        kConfigSection, kConfigKeyEnabled, g_state.renderEnabled ? "1" : "0", iniPath);
+    WritePrivateProfileStringA(
+        kConfigSection, kConfigKeyDrawHealthBar, g_state.drawHealthBar ? "1" : "0", iniPath);
+    WritePrivateProfileStringA(
+        kConfigSection, kConfigKeyDrawArmorBar, g_state.drawArmorBar ? "1" : "0", iniPath);
+    WritePrivateProfileStringA(
+        kConfigSection, kConfigKeyMirrorOwnChatBubble, g_state.mirrorOwnChatBubble ? "1" : "0", iniPath);
+    WriteIntegerSetting(kConfigKeyChatBubbleLifeMs, g_state.chatBubbleLifeMs, iniPath);
+    char ownColorStr[11];
+    const D3DCOLOR color = g_state.ownChatBubbleColor;
+    const bool hasAlpha = (color & 0xFFu) != 0xFFu;
+    text_format::FormatColorEmbed(ownColorStr, hasAlpha ? color : color >> 8, hasAlpha);
+    WritePrivateProfileStringA(kConfigSection, kConfigKeyOwnChatBubbleColor, ownColorStr, iniPath);
+    WriteIntegerSetting(kConfigKeyOverlayBubbleLinePx, g_state.overlayBubbleLinePx, iniPath);
+    WritePrivateProfileStringA(
+        kConfigSection, kConfigKeyStackChatBubbles, g_state.stackChatBubbles ? "1" : "0", iniPath);
+    WriteIntegerSetting(kConfigKeyStackedChatBubbleMax, g_state.stackedChatBubbleMax, iniPath);
+    WriteIntegerSetting(kConfigKeyStackedChatBubbleMarginPx, g_state.stackedChatBubbleMarginPx, iniPath);
     return true;
 }
 
